@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.2.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.3.0");
 }
 
 #[test]
@@ -571,4 +571,287 @@ fn test_cli_html_format_and_secret_exit_code() {
     assert!(stdout.starts_with("<!doctype html>"));
     assert!(stdout.contains("PASS"));
     assert!(!stdout.to_ascii_lowercase().contains("<script"));
+}
+
+#[test]
+fn test_baseline_write_and_parse_roundtrip() {
+    let tmp = TempDir::new("baseline_roundtrip");
+    tmp.write("AGENTS.md", "Keep responses concise and grounded.");
+    tmp.write(
+        "skills/demo/SKILL.md",
+        "---\nname: demo\ndescription: Demo skill\n---\nBody text here.",
+    );
+    tmp.write(
+        "mcp.json",
+        r#"{"mcpServers":{"alpha":{"command":"node","args":["a.js"]}}}"#,
+    );
+
+    let baseline_path = tmp.path().join("baseline.json");
+    let write_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--write-baseline")
+        .arg(&baseline_path)
+        .output()
+        .expect("run --write-baseline");
+    assert!(write_out.status.success());
+    assert!(baseline_path.exists());
+
+    let raw = std::fs::read_to_string(&baseline_path).expect("read baseline json");
+    let parsed = mcp_budget::parse_baseline(&raw).expect("parse baseline json");
+    assert_eq!(parsed.version, 1);
+    assert_eq!(parsed.mcp_server_count, 1);
+    assert_eq!(parsed.total_tokens, parsed.rules_tokens + parsed.other_tokens);
+    assert!(!parsed.items.is_empty());
+
+    let diff_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--baseline")
+        .arg(&baseline_path)
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("run --baseline");
+    assert!(diff_out.status.success());
+    let stdout = String::from_utf8_lossy(&diff_out.stdout);
+    let json = parse_json(&stdout).expect("valid json output");
+    let diff = json.get("baseline_diff").expect("baseline_diff present");
+    assert_eq!(diff.get("total_delta").and_then(|v| v.as_f64()), Some(0.0));
+}
+
+#[test]
+fn test_baseline_diff_positive_negative_and_zero_deltas() {
+    let tmp = TempDir::new("baseline_deltas");
+    tmp.write("AGENTS.md", "alpha beta gamma delta epsilon");
+
+    let base_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let snap = mcp_budget::build_baseline_snapshot(&base_eval);
+
+    // Zero delta
+    let zero_diff = mcp_budget::compute_baseline_diff(&snap, &base_eval);
+    assert_eq!(zero_diff.total_delta, 0);
+    assert!(zero_diff.added.is_empty());
+    assert!(zero_diff.removed.is_empty());
+    assert!(zero_diff.changed.is_empty());
+
+    // Positive delta
+    tmp.write(
+        "AGENTS.md",
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi",
+    );
+    let pos_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let pos_diff = mcp_budget::compute_baseline_diff(&snap, &pos_eval);
+    assert!(pos_diff.total_delta > 0);
+    assert!(pos_diff.rules_delta > 0);
+
+    // Negative delta
+    tmp.write("AGENTS.md", "hi");
+    let neg_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let neg_diff = mcp_budget::compute_baseline_diff(&snap, &neg_eval);
+    assert!(neg_diff.total_delta < 0);
+    assert!(neg_diff.rules_delta < 0);
+}
+
+#[test]
+fn test_baseline_diff_added_removed_changed_ordering() {
+    let tmp = TempDir::new("baseline_ordering");
+    tmp.write("AGENTS.md", "base rule words one two three");
+    tmp.write("CLAUDE.md", "removed rule file content here");
+    tmp.write("rules/a.md", "small");
+
+    let base_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let snap = mcp_budget::build_baseline_snapshot(&base_eval);
+
+    std::fs::remove_file(tmp.path().join("CLAUDE.md")).expect("remove CLAUDE.md");
+    tmp.write("AGENTS.md", "base rule words one two three");
+    tmp.write(
+        "rules/a.md",
+        "small expanded significantly with many additional tokens to create a large positive delta",
+    );
+    tmp.write("rules/new_small.md", "new tiny");
+    tmp.write(
+        "rules/new_big.md",
+        "new big file with plenty of words so it sorts before new_small in added list",
+    );
+
+    let curr_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let diff = mcp_budget::compute_baseline_diff(&snap, &curr_eval);
+    assert_eq!(diff.removed.len(), 1);
+    assert_eq!(diff.removed[0].path, "CLAUDE.md");
+    assert!(diff.removed[0].delta < 0);
+
+    assert_eq!(diff.added.len(), 2);
+    assert!(diff.added[0].delta >= diff.added[1].delta);
+    assert_eq!(diff.added[0].path, "rules/new_big.md");
+
+    assert_eq!(diff.changed.len(), 1);
+    assert_eq!(diff.changed[0].path, "rules/a.md");
+    assert!(diff.changed[0].delta > 0);
+}
+
+#[test]
+fn test_cli_max_delta_pass_and_fail_exit_code() {
+    let tmp = TempDir::new("cli_max_delta");
+    tmp.write("AGENTS.md", "initial baseline content");
+    let baseline_path = tmp.path().join("baseline.json");
+
+    let write_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--write-baseline")
+        .arg(&baseline_path)
+        .output()
+        .expect("write baseline");
+    assert!(write_out.status.success());
+
+    tmp.write(
+        "AGENTS.md",
+        "initial baseline content plus a whole lot of extra context words repeated several times ".repeat(10).as_str(),
+    );
+
+    let fail_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--baseline")
+        .arg(&baseline_path)
+        .arg("--max-delta")
+        .arg("5")
+        .output()
+        .expect("run failing max-delta");
+    assert_eq!(fail_out.status.code(), Some(1));
+    let fail_stdout = String::from_utf8_lossy(&fail_out.stdout);
+    assert!(fail_stdout.contains("baseline-max-delta"));
+    assert!(fail_stdout.contains("exceeds --max-delta 5"));
+
+    let pass_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--baseline")
+        .arg(&baseline_path)
+        .arg("--max-delta")
+        .arg("5000")
+        .output()
+        .expect("run passing max-delta");
+    assert_eq!(pass_out.status.code(), Some(0));
+    let pass_stdout = String::from_utf8_lossy(&pass_out.stdout);
+    assert!(pass_stdout.contains("[PASS] baseline-max-delta"));
+}
+
+#[test]
+fn test_cli_max_delta_requires_baseline() {
+    let tmp = TempDir::new("cli_max_delta_err");
+    tmp.write("AGENTS.md", "hello");
+    let out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--max-delta")
+        .arg("10")
+        .output()
+        .expect("run max-delta without baseline");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn test_baseline_diff_formats_json_markdown_github_html_text() {
+    let tmp = TempDir::new("baseline_formats");
+    tmp.write("AGENTS.md", "short rule");
+    let baseline_path = tmp.path().join("baseline.json");
+    let snap_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    mcp_budget::write_baseline(&baseline_path, &snap_eval).expect("write baseline");
+
+    tmp.write(
+        "AGENTS.md",
+        "short rule expanded with much more text to trigger a clear positive token delta",
+    );
+    tmp.write("rules/extra.md", r#"added rule file with <tag> & "quotes""#);
+
+    let snap = mcp_budget::read_baseline(&baseline_path).expect("read baseline");
+    let mut eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let diff = mcp_budget::compute_baseline_diff(&snap, &eval);
+    mcp_budget::apply_baseline_diff(&mut eval, diff, Some(1));
+
+    let text = format_text(&eval, false, 10);
+    assert!(text.contains("Baseline diff:"));
+    assert!(text.contains("Total:  +"));
+
+    let json_str = format_json(&eval, false, 10);
+    let json = parse_json(&json_str).expect("valid json");
+    let bd = json.get("baseline_diff").expect("baseline_diff key");
+    assert!(bd.get("total_delta").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0);
+
+    let md = format_markdown(&eval, false, 10);
+    assert!(md.contains("### Baseline Diff"));
+    assert!(md.contains("| Metric | Baseline | Current | Delta |"));
+
+    let gha = format_github(&eval, false);
+    assert!(gha.contains("::error title=mcp-budget%3Abaseline-max-delta::"));
+    assert!(gha.contains("delta=+"));
+
+    let html = format_html(&eval, false, 10);
+    assert!(html.contains("<h2>Baseline Diff</h2>"));
+    assert!(html.contains("Changed Files vs Baseline"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+}
+
+#[test]
+fn test_format_json_baseline_diff_null_when_omitted() {
+    let tmp = TempDir::new("baseline_null");
+    tmp.write("AGENTS.md", "hello");
+    let eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let json_str = format_json(&eval, false, 10);
+    assert!(json_str.contains("\"baseline_diff\": null"));
+    let parsed = parse_json(&json_str).expect("valid json");
+    assert_eq!(parsed.get("baseline_diff"), Some(&mcp_budget::JsonValue::Null));
+}
+
+#[test]
+fn test_format_github_baseline_diff_notice_without_max_delta() {
+    let tmp = TempDir::new("baseline_gh_notice");
+    tmp.write("AGENTS.md", "alpha beta");
+    let base_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let snap = mcp_budget::build_baseline_snapshot(&base_eval);
+    tmp.write("AGENTS.md", "alpha beta gamma delta epsilon zeta eta");
+    let mut curr_eval = evaluate_budget(
+        &scan_path(tmp.path(), &ScanOptions::default()),
+        Preset::Antigravity,
+        &BudgetOverrides::default(),
+    );
+    let diff = mcp_budget::compute_baseline_diff(&snap, &curr_eval);
+    mcp_budget::apply_baseline_diff(&mut curr_eval, diff, None);
+
+    let gha = format_github(&curr_eval, false);
+    assert!(gha.contains("::notice title=mcp-budget%3Abaseline-diff::delta=+"));
 }

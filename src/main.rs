@@ -1,7 +1,7 @@
 use mcp_budget::{
-    evaluate_budget, format_github, format_html, format_json, format_markdown,
-    format_markdown_summary, format_text, format_text_summary, scan_path, BudgetOverrides, Preset,
-    ScanOptions,
+    apply_baseline_diff, compute_baseline_diff, evaluate_budget, format_github, format_html,
+    format_json, format_markdown, format_markdown_summary, format_text, format_text_summary,
+    read_baseline, scan_path, write_baseline, BudgetOverrides, Preset, ScanOptions,
 };
 use std::env;
 use std::path::PathBuf;
@@ -40,6 +40,9 @@ struct CliArgs {
     include_nested_agents: bool,
     summary_only: bool,
     strict: bool,
+    write_baseline: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    max_delta: Option<usize>,
 }
 
 fn print_help() {
@@ -61,6 +64,9 @@ OPTIONS:\n\
     --top <N>                   Show top N items (default: 10)\n\
     --ignore <PATTERN>          Skip directory name or path substring (repeatable)\n\
     --include-nested-agents     Include AGENTS.md/CLAUDE.md/GEMINI.md inside skills/\n\
+    --write-baseline <PATH>     Write deterministic baseline JSON snapshot\n\
+    --baseline <PATH>           Compare current scan against baseline JSON snapshot\n\
+    --max-delta <N>             Fail if total token delta vs baseline exceeds N\n\
     --summary-only              Show totals, top items, and check counts only (text/markdown)\n\
     --strict                    Treat warnings as errors (exit code 1)\n\
     -V, --version               Print version information\n\
@@ -87,6 +93,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut include_nested_agents = false;
     let mut summary_only = false;
     let mut strict = false;
+    let mut write_baseline_path: Option<PathBuf> = None;
+    let mut baseline_path: Option<PathBuf> = None;
+    let mut max_delta: Option<usize> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -106,6 +115,21 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
                     .next()
                     .ok_or_else(|| "missing value for --ignore".to_string())?;
                 ignore_dirs.push(val);
+            }
+            "--write-baseline" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --write-baseline".to_string())?;
+                write_baseline_path = Some(PathBuf::from(val));
+            }
+            "--baseline" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --baseline".to_string())?;
+                baseline_path = Some(PathBuf::from(val));
+            }
+            "--max-delta" => {
+                max_delta = Some(parse_usize_arg("--max-delta", args.next())?);
             }
             "--preset" => {
                 let val = args
@@ -150,6 +174,10 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         }
     }
 
+    if max_delta.is_some() && baseline_path.is_none() {
+        return Err("--max-delta requires --baseline <PATH>".to_string());
+    }
+
     Ok(Some(CliArgs {
         path: path.unwrap_or_else(|| PathBuf::from(".")),
         preset,
@@ -159,6 +187,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         include_nested_agents,
         summary_only,
         strict,
+        write_baseline: write_baseline_path,
+        baseline: baseline_path,
+        max_delta,
     }))
 }
 
@@ -185,7 +216,26 @@ fn main() -> ExitCode {
             include_nested_agents: cli.include_nested_agents,
         },
     );
-    let eval = evaluate_budget(&scan, cli.preset, &cli.overrides);
+    let mut eval = evaluate_budget(&scan, cli.preset, &cli.overrides);
+
+    if let Some(baseline_path) = &cli.baseline {
+        let snapshot = match read_baseline(baseline_path) {
+            Ok(snap) => snap,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::from(2);
+            }
+        };
+        let diff = compute_baseline_diff(&snapshot, &eval);
+        apply_baseline_diff(&mut eval, diff, cli.max_delta);
+    }
+
+    if let Some(write_path) = &cli.write_baseline {
+        if let Err(err) = write_baseline(write_path, &eval) {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    }
 
     let output = match cli.format {
         OutputFormat::Text => {
