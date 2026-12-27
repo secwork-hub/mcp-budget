@@ -19,7 +19,7 @@ fn count_checks(eval: &BudgetEvaluation) -> (usize, usize, usize) {
     (pass, warn, fail)
 }
 
-fn collect_diff_rows<'a>(diff: &'a BaselineDiff, limit: usize) -> Vec<(&'static str, &'a DiffItem)> {
+fn collect_diff_rows(diff: &BaselineDiff, limit: usize) -> Vec<(&'static str, &DiffItem)> {
     let mut rows = Vec::new();
     for item in &diff.changed {
         rows.push(("changed", item));
