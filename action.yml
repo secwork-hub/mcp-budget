@@ -14,7 +14,7 @@ inputs:
     required: false
     default: "antigravity"
   format:
-    description: "Output format: text, json, markdown, or github"
+    description: "Output format: text, json, markdown, github, or html"
     required: false
     default: "markdown"
   max-rules:
@@ -41,14 +41,26 @@ inputs:
     description: "Number of top consumers to show"
     required: false
     default: "10"
+  ignore:
+    description: "Optional comma- or newline-separated directory names or path substrings to ignore"
+    required: false
+    default: ""
+  include-nested-agents:
+    description: "Include AGENTS.md/CLAUDE.md/GEMINI.md inside skills/ directories"
+    required: false
+    default: "false"
+  summary-only:
+    description: "Print totals, top offenders, and check counts only (text/markdown)"
+    required: false
+    default: "false"
   strict:
     description: "Treat warnings as errors (exit code 1)"
     required: false
     default: "false"
   version:
-    description: "Release tag to download (e.g. v0.1.0)"
+    description: "Release tag to download (e.g. v0.2.0)"
     required: false
-    default: "v0.1.0"
+    default: "v0.2.0"
 
 runs:
   using: "composite"
@@ -81,6 +93,9 @@ runs:
         INPUT_MAX_FILE: ${{ inputs.max-file }}
         INPUT_TOKENS_PER_MCP: ${{ inputs.tokens-per-mcp-server }}
         INPUT_TOP: ${{ inputs.top }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_INCLUDE_NESTED_AGENTS: ${{ inputs.include-nested-agents }}
+        INPUT_SUMMARY_ONLY: ${{ inputs.summary-only }}
         INPUT_STRICT: ${{ inputs.strict }}
       run: |
         set -euo pipefail
@@ -89,6 +104,14 @@ runs:
         [ -n "${INPUT_MAX_OTHER}" ] && ARGS+=("--max-other" "${INPUT_MAX_OTHER}")
         [ -n "${INPUT_MAX_TOTAL}" ] && ARGS+=("--max-total" "${INPUT_MAX_TOTAL}")
         [ -n "${INPUT_MAX_FILE}" ] && ARGS+=("--max-file" "${INPUT_MAX_FILE}")
+        if [ -n "${INPUT_IGNORE}" ]; then
+          while IFS= read -r pat; do
+            pat="$(printf '%s' "${pat}" | xargs)"
+            [ -n "${pat}" ] && ARGS+=("--ignore" "${pat}")
+          done < <(printf '%s\n' "${INPUT_IGNORE}" | tr ',' '\n')
+        fi
+        [ "${INPUT_INCLUDE_NESTED_AGENTS}" = "true" ] && ARGS+=("--include-nested-agents")
+        [ "${INPUT_SUMMARY_ONLY}" = "true" ] && ARGS+=("--summary-only")
         [ "${INPUT_STRICT}" = "true" ] && ARGS+=("--strict")
 
         if [ "${INPUT_FORMAT}" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

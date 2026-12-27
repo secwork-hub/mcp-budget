@@ -1,5 +1,6 @@
 use mcp_budget::{
-    estimate_tokens, evaluate_budget, format_github, format_json, format_markdown, format_text,
+    estimate_tokens, evaluate_budget, format_github, format_html, format_json, format_markdown, format_markdown_summary, format_text,
+    format_text_summary,
     parse_json, scan_path, BudgetOverrides, Category, CheckStatus, JsonValue, Preset, ScanOptions,
 };
 use std::fs;
@@ -186,6 +187,7 @@ fn test_mcp_server_count_and_duplicates() {
         tmp.path(),
         &ScanOptions {
             tokens_per_mcp_server: 500,
+            ..ScanOptions::default()
         },
     );
     assert_eq!(report.mcp_server_count, 4);
@@ -335,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.1.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.2.0");
 }
 
 #[test]
@@ -362,4 +364,211 @@ fn test_cli_strict_exit_code_and_invalid_flag() {
         .output()
         .expect("run with invalid preset");
     assert_eq!(bad_out.status.code(), Some(2));
+}
+
+#[test]
+fn test_expanded_default_skip_dirs() {
+    let tmp = TempDir::new("expanded_skips");
+    tmp.write("AGENTS.md", "Keep this root rule.");
+    for dir in [
+        ".backups",
+        "backups",
+        "vendor",
+        "third_party",
+        "fixtures",
+        ".next",
+        ".nuxt",
+        ".cache",
+        "coverage",
+    ] {
+        tmp.write(&format!("{dir}/AGENTS.md"), "Should be skipped by default.");
+    }
+
+    let report = scan_path(tmp.path(), &ScanOptions::default());
+    let rules: Vec<_> = report
+        .items
+        .iter()
+        .filter(|i| i.category == Category::Rules)
+        .collect();
+    assert_eq!(rules.len(), 1, "expected only root AGENTS.md, got {rules:?}");
+    assert_eq!(rules[0].path, "AGENTS.md");
+}
+
+#[test]
+fn test_ignore_dirs_filtering_and_cli_repeatable() {
+    let tmp = TempDir::new("ignore_flag");
+    tmp.write("AGENTS.md", "Keep me.");
+    tmp.write("tools/AGENTS.md", "Ignore tools.");
+    tmp.write(".hermes/rules/note.md", "Ignore .hermes.");
+    tmp.write("packages/legacy/CLAUDE.md", "Ignore legacy substr.");
+
+    let opts = ScanOptions {
+        ignore_dirs: vec![
+            "tools".to_string(),
+            ".hermes".to_string(),
+            "legacy".to_string(),
+        ],
+        ..ScanOptions::default()
+    };
+    let report = scan_path(tmp.path(), &opts);
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].path, "AGENTS.md");
+
+    let cli_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--ignore")
+        .arg("tools")
+        .arg("--ignore")
+        .arg(".hermes")
+        .arg("--ignore")
+        .arg("legacy")
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("run mcp-budget with repeatable --ignore");
+    assert!(cli_out.status.success());
+    let stdout = String::from_utf8_lossy(&cli_out.stdout);
+    assert!(stdout.contains("AGENTS.md"));
+    assert!(!stdout.contains("tools/AGENTS.md"));
+    assert!(!stdout.contains(".hermes/rules/note.md"));
+    assert!(!stdout.contains("packages/legacy/CLAUDE.md"));
+}
+
+#[test]
+fn test_nested_skills_agents_skipped_by_default_and_included_with_flag() {
+    let tmp = TempDir::new("nested_agents");
+    tmp.write("AGENTS.md", "Root rule.");
+    tmp.write("rules/extra.md", "Rule dir rule.");
+    tmp.write("skills/alpha/AGENTS.md", "Nested agents in skills.");
+    tmp.write("skills/beta/CLAUDE.md", "Nested claude in skills.");
+    tmp.write("pkg/skills/gamma/GEMINI.md", "Nested gemini in pkg/skills.");
+    tmp.write(
+        "skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: Alpha skill.\n---\nbody",
+    );
+
+    let default_report = scan_path(tmp.path(), &ScanOptions::default());
+    let default_rules: Vec<_> = default_report
+        .items
+        .iter()
+        .filter(|i| i.category == Category::Rules)
+        .map(|i| i.path.as_str())
+        .collect();
+    assert_eq!(default_rules, vec!["AGENTS.md", "rules/extra.md"]);
+    assert!(default_report
+        .items
+        .iter()
+        .any(|i| i.category == Category::Skills && i.name == "alpha"));
+
+    let included_report = scan_path(
+        tmp.path(),
+        &ScanOptions {
+            include_nested_agents: true,
+            ..ScanOptions::default()
+        },
+    );
+    let included_rules: Vec<_> = included_report
+        .items
+        .iter()
+        .filter(|i| i.category == Category::Rules)
+        .collect();
+    assert_eq!(included_rules.len(), 5);
+
+    let cli_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--include-nested-agents")
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("run mcp-budget with --include-nested-agents");
+    assert!(cli_out.status.success());
+    let stdout = String::from_utf8_lossy(&cli_out.stdout);
+    assert!(stdout.contains("skills/alpha/AGENTS.md"));
+}
+
+#[test]
+fn test_format_html_structure_escaping_and_secret_redaction() {
+    let tmp = TempDir::new("html_format");
+    let fake_secret = "sk-HTML_DASHBOARD_SECRET_NEVER_SHOW_123456";
+    tmp.write("AGENTS.md", "Short rule.");
+    tmp.write(
+        "skills/xss/SKILL.md",
+        "---\nname: \"<img src=x onerror='alert(1)'> & \\\"test\\\"\"\ndescription: Escaped skill.\n---\nbody",
+    );
+    tmp.write(
+        "mcp.json",
+        &format!(r#"{{"mcpServers":{{"svc":{{"env":{{"API_KEY":"{fake_secret}"}}}}}}}}"#),
+    );
+
+    let report = scan_path(tmp.path(), &ScanOptions::default());
+    let eval = evaluate_budget(&report, Preset::Antigravity, &BudgetOverrides::default());
+    let html = format_html(&eval, false, 10);
+
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("--bg:#0d1117"));
+    assert!(html.contains("badge-fail"));
+    assert!(html.contains("FAIL"));
+    assert!(html.contains("class=\"bar\""));
+    assert!(html.contains("Top Context Consumers"));
+    assert!(html.contains("Check Diagnostics"));
+    assert!(!html.to_ascii_lowercase().contains("<script"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("<img src=x"));
+    assert!(html.contains("&lt;img src=x onerror=&#39;alert(1)&#39;&gt; &amp;"));
+    assert!(!html.contains(fake_secret), "secret leaked in HTML output!");
+    assert!(html.contains("sk-"));
+}
+
+#[test]
+fn test_summary_only_text_and_markdown_and_cli() {
+    let tmp = TempDir::new("summary_only");
+    tmp.write("AGENTS.md", "Root rule.");
+    tmp.write("skills/one/SKILL.md", "No frontmatter one.");
+    tmp.write("skills/two/SKILL.md", "No frontmatter two.");
+
+    let report = scan_path(tmp.path(), &ScanOptions::default());
+    let eval = evaluate_budget(&report, Preset::Antigravity, &BudgetOverrides::default());
+
+    let text_sum = format_text_summary(&eval, false, 5);
+    assert!(text_sum.contains("Rules:"));
+    assert!(text_sum.contains("Other:"));
+    assert!(text_sum.contains("Top items:"));
+    assert!(text_sum.contains("Checks summary:"));
+    assert!(!text_sum.contains("missing frontmatter"));
+
+    let md_sum = format_markdown_summary(&eval, false, 5);
+    assert!(md_sum.contains("| Category | Tokens | Budget | Utilization |"));
+    assert!(md_sum.contains("### Checks Summary"));
+    assert!(!md_sum.contains("| Status | Check | Details |"));
+
+    let cli_out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--format")
+        .arg("markdown")
+        .arg("--summary-only")
+        .output()
+        .expect("run mcp-budget --summary-only");
+    assert!(cli_out.status.success());
+    let stdout = String::from_utf8_lossy(&cli_out.stdout);
+    assert!(stdout.contains("### Checks Summary"));
+    assert!(!stdout.contains("| Status | Check | Details |"));
+}
+
+#[test]
+fn test_cli_html_format_and_secret_exit_code() {
+    let tmp = TempDir::new("cli_html");
+    tmp.write("AGENTS.md", "Clean rule.");
+
+    let out = Command::new(bin_path())
+        .arg(tmp.path())
+        .arg("--format")
+        .arg("html")
+        .output()
+        .expect("run mcp-budget --format html");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("<!doctype html>"));
+    assert!(stdout.contains("PASS"));
+    assert!(!stdout.to_ascii_lowercase().contains("<script"));
 }
