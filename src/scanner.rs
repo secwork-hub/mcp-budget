@@ -415,10 +415,8 @@ fn nearby_schema_tokens(config_dir: &Path, server_name: &str) -> Option<(usize, 
 
 fn detect_secret_prefix(value: &str) -> Option<&'static str> {
     let trimmed = value.trim();
-    for prefix in SECRET_PREFIXES {
-        if trimmed.starts_with(prefix) && trimmed.len() > prefix.len() {
-            return Some(prefix);
-        }
-    }
-    None
+    SECRET_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| trimmed.starts_with(prefix) && trimmed.len() > prefix.len())
 }
