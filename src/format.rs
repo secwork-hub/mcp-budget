@@ -1,10 +1,37 @@
-//! Output formatters: text, JSON, Markdown, and GitHub Actions annotations.
+//! Output formatters: text, JSON, Markdown, GitHub Actions annotations, and HTML dashboard.
 
 use crate::budget::{BudgetEvaluation, CheckStatus};
 use crate::json::escape_json_string;
 use std::fmt::Write;
 
+fn count_checks(eval: &BudgetEvaluation) -> (usize, usize, usize) {
+    let mut pass = 0usize;
+    let mut warn = 0usize;
+    let mut fail = 0usize;
+    for check in &eval.checks {
+        match check.status {
+            CheckStatus::Pass => pass += 1,
+            CheckStatus::Warn => warn += 1,
+            CheckStatus::Fail => fail += 1,
+        }
+    }
+    (pass, warn, fail)
+}
+
 pub fn format_text(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_text_inner(eval, strict, top, false)
+}
+
+pub fn format_text_summary(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_text_inner(eval, strict, top, true)
+}
+
+fn format_text_inner(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    summary_only: bool,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -52,14 +79,26 @@ pub fn format_text(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
         }
     }
 
-    let _ = writeln!(out, "\nChecks:");
-    for check in &eval.checks {
-        let tag = match check.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Warn => "WARN",
-            CheckStatus::Fail => "FAIL",
-        };
-        let _ = writeln!(out, "  [{tag}] {}: {}", check.name, check.message);
+    if summary_only {
+        let (pass, warn, fail) = count_checks(eval);
+        let _ = writeln!(
+            out,
+            "\nChecks summary: {} total ({} pass, {} warn, {} fail)",
+            eval.checks.len(),
+            pass,
+            warn,
+            fail
+        );
+    } else {
+        let _ = writeln!(out, "\nChecks:");
+        for check in &eval.checks {
+            let tag = match check.status {
+                CheckStatus::Pass => "PASS",
+                CheckStatus::Warn => "WARN",
+                CheckStatus::Fail => "FAIL",
+            };
+            let _ = writeln!(out, "  [{tag}] {}: {}", check.name, check.message);
+        }
     }
 
     out
@@ -193,6 +232,19 @@ fn write_json_string_array(out: &mut String, key: &str, values: &[String], trail
 }
 
 pub fn format_markdown(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_markdown_inner(eval, strict, top, false)
+}
+
+pub fn format_markdown_summary(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_markdown_inner(eval, strict, top, true)
+}
+
+fn format_markdown_inner(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    summary_only: bool,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -248,16 +300,28 @@ pub fn format_markdown(eval: &BudgetEvaluation, strict: bool, top: usize) -> Str
         }
     }
 
-    out.push_str("\n### Checks\n\n");
-    out.push_str("| Status | Check | Details |\n");
-    out.push_str("| --- | --- | --- |\n");
-    for check in &eval.checks {
-        let icon = match check.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Warn => "WARN",
-            CheckStatus::Fail => "FAIL",
-        };
-        let _ = writeln!(out, "| `{icon}` | `{}` | {} |", check.name, check.message);
+    if summary_only {
+        let (pass, warn, fail) = count_checks(eval);
+        let _ = writeln!(
+            out,
+            "\n### Checks Summary\n\n{} total: {} pass, {} warn, {} fail.",
+            eval.checks.len(),
+            pass,
+            warn,
+            fail
+        );
+    } else {
+        out.push_str("\n### Checks\n\n");
+        out.push_str("| Status | Check | Details |\n");
+        out.push_str("| --- | --- | --- |\n");
+        for check in &eval.checks {
+            let icon = match check.status {
+                CheckStatus::Pass => "PASS",
+                CheckStatus::Warn => "WARN",
+                CheckStatus::Fail => "FAIL",
+            };
+            let _ = writeln!(out, "| `{icon}` | `{}` | {} |", check.name, check.message);
+        }
     }
 
     out
@@ -287,6 +351,199 @@ pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
             None => {
                 let _ = writeln!(out, "::{level} title={title}::{msg}");
             }
+        }
+    }
+    out
+}
+
+pub fn format_html(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    let verdict = eval.overall_status(strict).to_ascii_uppercase();
+    let badge_class = match verdict.as_str() {
+        "PASS" => "badge-pass",
+        "WARN" => "badge-warn",
+        _ => "badge-fail",
+    };
+    let (pass, warn, fail) = count_checks(eval);
+
+    let mut out = String::new();
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n");
+    out.push_str("<meta charset=\"utf-8\">\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    let _ = writeln!(
+        out,
+        "<title>mcp-budget — {} ({verdict})</title>",
+        escape_html(eval.preset.as_str())
+    );
+    out.push_str(
+        "<style>\
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--warn:#d29922;--fail:#f85149;--accent:#58a6ff;--track:#21262d}\
+*{box-sizing:border-box}\
+body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,sans-serif}\
+.wrap{max-width:1040px;margin:0 auto}\
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid var(--border)}\
+h1{margin:0;font-size:20px;font-weight:600}\
+h2{margin:24px 0 10px;font-size:15px;font-weight:600;color:var(--text)}\
+.meta{color:var(--muted);font-size:13px}\
+.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-weight:700;font-size:12px;letter-spacing:.04em}\
+.badge-pass{background:rgba(46,160,67,.18);color:#56d364;border:1px solid rgba(46,160,67,.5)}\
+.badge-warn{background:rgba(210,153,34,.18);color:#e3b341;border:1px solid rgba(210,153,34,.5)}\
+.badge-fail{background:rgba(248,81,73,.18);color:#ff7b72;border:1px solid rgba(248,81,73,.5)}\
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}\
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px}\
+.card-title{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:6px}\
+.card-val{font-size:20px;font-weight:600;margin-bottom:10px}\
+.bar{height:10px;background:var(--track);border-radius:999px;overflow:hidden}\
+.fill{height:100%;border-radius:999px}\
+.fill-pass{background:var(--pass)}.fill-warn{background:var(--warn)}.fill-fail{background:var(--fail)}\
+.sub{margin-top:8px;color:var(--muted);font-size:12px}\
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}\
+th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}\
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:#12171e}\
+tr:last-child td{border-bottom:none}\
+.num{text-align:right;font-variant-numeric:tabular-nums}\
+code{background:var(--track);padding:2px 6px;border-radius:6px;font-size:12px;color:#c9d1d9}\
+.tag-pass{color:#56d364;font-weight:700}.tag-warn{color:#e3b341;font-weight:700}.tag-fail{color:#ff7b72;font-weight:700}\
+footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
+</style>\n",
+    );
+    out.push_str("</head>\n<body>\n<div class=\"wrap\">\n");
+    out.push_str("<header><div><h1>mcp-budget Report</h1>");
+    let _ = writeln!(
+        out,
+        "<div class=\"meta\">Preset: <code>{}</code>{} &middot; {} pass &middot; {} warn &middot; {} fail</div></div>",
+        escape_html(eval.preset.as_str()),
+        if strict { " &middot; strict" } else { "" },
+        pass,
+        warn,
+        fail
+    );
+    let _ = writeln!(out, "<span class=\"badge {badge_class}\">{verdict}</span></header>");
+
+    out.push_str("<section class=\"grid\">\n");
+    write_html_budget_card(
+        &mut out,
+        "Rules Budget",
+        eval.rules_tokens,
+        Some(eval.max_rules),
+        Some(eval.rules_utilization_pct),
+        "Always-on instruction files",
+    );
+    let other_sub = format!(
+        "skills: {} tok &middot; mcp: {} tok ({} server(s))",
+        eval.skills_tokens, eval.mcp_tokens, eval.mcp_server_count
+    );
+    write_html_budget_card(
+        &mut out,
+        "Other Budget (Skills + MCP)",
+        eval.other_tokens,
+        Some(eval.max_other),
+        Some(eval.other_utilization_pct),
+        &other_sub,
+    );
+    write_html_budget_card(
+        &mut out,
+        "Total Context",
+        eval.total_tokens,
+        eval.max_total,
+        eval.total_utilization_pct,
+        if eval.max_total.is_some() {
+            "Combined budget cap"
+        } else {
+            "No combined cap configured"
+        },
+    );
+    out.push_str("</section>\n");
+
+    if !eval.items.is_empty() && top > 0 {
+        out.push_str("<h2>Top Context Consumers</h2>\n");
+        out.push_str("<table><thead><tr><th>Category</th><th>Path</th><th>Name</th><th class=\"num\">Tokens</th><th class=\"num\">Body Tokens</th></tr></thead><tbody>\n");
+        for item in eval.items.iter().take(top) {
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                escape_html(item.category.as_str()),
+                escape_html(&item.path),
+                escape_html(&item.name),
+                item.tokens,
+                item.body_tokens
+            );
+        }
+        out.push_str("</tbody></table>\n");
+    }
+
+    out.push_str("<h2>Check Diagnostics</h2>\n");
+    out.push_str("<table><thead><tr><th>Status</th><th>Check</th><th>Details</th></tr></thead><tbody>\n");
+    for check in &eval.checks {
+        let (label, cls) = match check.status {
+            CheckStatus::Pass => ("PASS", "tag-pass"),
+            CheckStatus::Warn => ("WARN", "tag-warn"),
+            CheckStatus::Fail => ("FAIL", "tag-fail"),
+        };
+        let _ = writeln!(
+            out,
+            "<tr><td class=\"{cls}\">{label}</td><td><code>{}</code></td><td>{}</td></tr>",
+            escape_html(&check.name),
+            escape_html(&check.message)
+        );
+    }
+    out.push_str("</tbody></table>\n");
+
+    let _ = writeln!(
+        out,
+        "<footer>Generated by mcp-budget v{} &middot; zero external dependencies &middot; secrets strictly redacted</footer>",
+        escape_html(env!("CARGO_PKG_VERSION"))
+    );
+    out.push_str("</div>\n</body>\n</html>\n");
+    out
+}
+
+fn write_html_budget_card(
+    out: &mut String,
+    title: &str,
+    used: usize,
+    budget: Option<usize>,
+    pct_opt: Option<f64>,
+    subtitle: &str,
+) {
+    out.push_str("<div class=\"card\">");
+    let _ = write!(out, "<div class=\"card-title\">{}</div>", escape_html(title));
+    match (budget, pct_opt) {
+        (Some(max), Some(pct)) => {
+            let clamped = pct.clamp(0.0, 100.0);
+            let fill_cls = if pct >= 100.0 {
+                "fill-fail"
+            } else if pct >= 80.0 {
+                "fill-warn"
+            } else {
+                "fill-pass"
+            };
+            let _ = write!(
+                out,
+                "<div class=\"card-val\">{used} / {max} <span class=\"meta\">({pct:.1}%)</span></div>"
+            );
+            let _ = write!(
+                out,
+                "<div class=\"bar\"><div class=\"fill {fill_cls}\" style=\"width:{clamped:.1}%\"></div></div>"
+            );
+        }
+        _ => {
+            let _ = write!(out, "<div class=\"card-val\">{used} tok</div>");
+            out.push_str("<div class=\"bar\"><div class=\"fill fill-pass\" style=\"width:0%\"></div></div>");
+        }
+    }
+    let _ = write!(out, "<div class=\"sub\">{subtitle}</div></div>\n");
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
         }
     }
     out

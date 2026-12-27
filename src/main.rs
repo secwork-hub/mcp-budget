@@ -1,6 +1,7 @@
 use mcp_budget::{
-    evaluate_budget, format_github, format_json, format_markdown, format_text, scan_path,
-    BudgetOverrides, Preset, ScanOptions,
+    evaluate_budget, format_github, format_html, format_json, format_markdown,
+    format_markdown_summary, format_text, format_text_summary, scan_path, BudgetOverrides, Preset,
+    ScanOptions,
 };
 use std::env;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ enum OutputFormat {
     Json,
     Markdown,
     Github,
+    Html,
 }
 
 impl OutputFormat {
@@ -21,8 +23,9 @@ impl OutputFormat {
             "json" => Ok(OutputFormat::Json),
             "markdown" | "md" => Ok(OutputFormat::Markdown),
             "github" | "gha" => Ok(OutputFormat::Github),
+            "html" => Ok(OutputFormat::Html),
             other => Err(format!(
-                "unknown format '{other}' (expected text, json, markdown, or github)"
+                "unknown format '{other}' (expected text, json, markdown, github, or html)"
             )),
         }
     }
@@ -33,6 +36,9 @@ struct CliArgs {
     preset: Preset,
     format: OutputFormat,
     overrides: BudgetOverrides,
+    ignore_dirs: Vec<String>,
+    include_nested_agents: bool,
+    summary_only: bool,
     strict: bool,
 }
 
@@ -46,13 +52,16 @@ ARGS:\n\
     [PATH]                      Directory to scan (default: .)\n\n\
 OPTIONS:\n\
     --preset <NAME>             antigravity | claude-code | cursor (default: antigravity)\n\
-    --format <FMT>              text | json | markdown | github (default: text)\n\
+    --format <FMT>              text | json | markdown | github | html (default: text)\n\
     --max-rules <N>             Override rules token budget\n\
     --max-other <N>             Override skills + MCP token budget\n\
     --max-total <N>             Enforce combined total token budget\n\
     --max-file <N>              Enforce per-file token cap\n\
     --tokens-per-mcp-server <N> Default token estimate per MCP server (default: 800)\n\
     --top <N>                   Show top N items (default: 10)\n\
+    --ignore <PATTERN>          Skip directory name or path substring (repeatable)\n\
+    --include-nested-agents     Include AGENTS.md/CLAUDE.md/GEMINI.md inside skills/\n\
+    --summary-only              Show totals, top items, and check counts only (text/markdown)\n\
     --strict                    Treat warnings as errors (exit code 1)\n\
     -V, --version               Print version information\n\
     -h, --help                  Print help information",
@@ -74,6 +83,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut preset = Preset::Antigravity;
     let mut format = OutputFormat::Text;
     let mut overrides = BudgetOverrides::default();
+    let mut ignore_dirs = Vec::new();
+    let mut include_nested_agents = false;
+    let mut summary_only = false;
     let mut strict = false;
 
     while let Some(arg) = args.next() {
@@ -87,6 +99,14 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
                 return Ok(None);
             }
             "--strict" => strict = true,
+            "--include-nested-agents" => include_nested_agents = true,
+            "--summary-only" => summary_only = true,
+            "--ignore" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --ignore".to_string())?;
+                ignore_dirs.push(val);
+            }
             "--preset" => {
                 let val = args
                     .next()
@@ -135,6 +155,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         preset,
         format,
         overrides,
+        ignore_dirs,
+        include_nested_agents,
+        summary_only,
         strict,
     }))
 }
@@ -158,15 +181,30 @@ fn main() -> ExitCode {
         &cli.path,
         &ScanOptions {
             tokens_per_mcp_server: cli.overrides.tokens_per_mcp_server,
+            ignore_dirs: cli.ignore_dirs,
+            include_nested_agents: cli.include_nested_agents,
         },
     );
     let eval = evaluate_budget(&scan, cli.preset, &cli.overrides);
 
     let output = match cli.format {
-        OutputFormat::Text => format_text(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Text => {
+            if cli.summary_only {
+                format_text_summary(&eval, cli.strict, cli.overrides.top)
+            } else {
+                format_text(&eval, cli.strict, cli.overrides.top)
+            }
+        }
         OutputFormat::Json => format_json(&eval, cli.strict, cli.overrides.top),
-        OutputFormat::Markdown => format_markdown(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Markdown => {
+            if cli.summary_only {
+                format_markdown_summary(&eval, cli.strict, cli.overrides.top)
+            } else {
+                format_markdown(&eval, cli.strict, cli.overrides.top)
+            }
+        }
         OutputFormat::Github => format_github(&eval, cli.strict),
+        OutputFormat::Html => format_html(&eval, cli.strict, cli.overrides.top),
     };
     print!("{output}");
 

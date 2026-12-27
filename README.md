@@ -37,6 +37,15 @@ mcp-budget
 # Enforce Claude Code preset and fail on warnings
 mcp-budget . --preset claude-code --strict
 
+# Ignore extra directories and show compact summary
+mcp-budget . --ignore tools --ignore .hermes --summary-only
+
+# Generate a self-contained dark-mode HTML dashboard
+mcp-budget . --format html > budget.html
+
+# Include nested AGENTS.md/CLAUDE.md/GEMINI.md inside skills/
+mcp-budget . --include-nested-agents
+
 # Emit Markdown report for PR comments / GITHUB_STEP_SUMMARY
 mcp-budget . --preset cursor --format markdown
 
@@ -52,13 +61,16 @@ mcp-budget . --format github
 | Flag | Description | Default |
 | --- | --- | --- |
 | `--preset <NAME>` | `antigravity`, `claude-code`, or `cursor` | `antigravity` |
-| `--format <FMT>` | `text`, `json`, `markdown`, or `github` | `text` |
+| `--format <FMT>` | `text`, `json`, `markdown`, `github`, or `html` | `text` |
 | `--max-rules <N>` | Override rules token budget | Preset default |
 | `--max-other <N>` | Override skills + MCP token budget | Preset default |
 | `--max-total <N>` | Enforce combined total token budget | None |
 | `--max-file <N>` | Enforce per-file token cap | None |
 | `--tokens-per-mcp-server <N>` | Fallback estimate per MCP server (when no `mcp/<server>/*.json` schemas exist) | `800` |
 | `--top <N>` | Show top `N` context consumers | `10` |
+| `--ignore <PATTERN>` | Skip directory name or path substring (repeatable) | None |
+| `--include-nested-agents` | Include `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` inside `skills/` directories | `false` |
+| `--summary-only` | Show totals, top items, and check counts only (`text`/`markdown`) | `false` |
 | `--strict` | Treat warnings as errors (exit code `1`) | `false` |
 | `-V`, `--version` | Print version | — |
 | `-h`, `--help` | Print help | — |
@@ -79,11 +91,11 @@ mcp-budget . --format github
 
 ## What Gets Scanned
 
-- **Rules:** `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.md|*.mdc`, `.gemini/**/rules/*.md`, `.claude/rules/*.md`, `rules/*.md`
+- **Rules:** `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.md|*.mdc`, `.gemini/**/rules/*.md`, `.claude/rules/*.md`, `rules/*.md` (`AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` nested inside `skills/` are skipped by default unless `--include-nested-agents` is passed)
 - **Skills:** `**/SKILL.md` (parses YAML frontmatter `name:` and `description:` for catalog tokens vs. full body tokens; detects duplicate skill names and missing frontmatter)
 - **MCP Configs:** `mcp.json`, `.mcp.json`, `mcp_config.json`, `claude_desktop_config.json`, `.cursor/mcp.json`, `.gemini/**/mcp_config.json` (counts `mcpServers`, detects duplicate server names across configs, uses nearby `mcp/<server>/*.json` schema tokens if present or `--tokens-per-mcp-server` otherwise, and scans `env`/`headers` for hardcoded secret prefixes)
 
-Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `__pycache__`.
+Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `__pycache__`, `.backups`, `backups`, `vendor`, `third_party`, `fixtures`, `.next`, `.nuxt`, `.cache`, `coverage`.
 
 ## Output Examples
 
@@ -139,6 +151,10 @@ Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `
 }
 ```
 
+### `--format html`
+
+Self-contained dark-mode HTML5 dashboard with zero JavaScript, zero external URLs or fonts, strict HTML escaping, secret redaction, budget progress bars, top offenders table, and check diagnostics table.
+
 ## GitHub Action
 
 ```yaml
@@ -151,10 +167,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: secwork-hub/mcp-budget@v0.1.0
+      - uses: secwork-hub/mcp-budget@v0.2.0
         with:
           preset: antigravity
           format: markdown
+          ignore: "tools,.hermes"
           strict: "true"
 ```
 

@@ -14,6 +14,15 @@ const SKIP_DIRS: &[&str] = &[
     "build",
     ".venv",
     "__pycache__",
+    ".backups",
+    "backups",
+    "vendor",
+    "third_party",
+    "fixtures",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "coverage",
 ];
 
 const SECRET_PREFIXES: &[&str] = &["sk-", "ghp_", "glpat-", "AIza", "xoxb-", "Bearer "];
@@ -39,12 +48,16 @@ impl Category {
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     pub tokens_per_mcp_server: usize,
+    pub ignore_dirs: Vec<String>,
+    pub include_nested_agents: bool,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
             tokens_per_mcp_server: 800,
+            ignore_dirs: Vec::new(),
+            include_nested_agents: false,
         }
     }
 }
@@ -81,7 +94,7 @@ pub struct ScanReport {
 pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
     let mut report = ScanReport::default();
     let mut files = Vec::new();
-    collect_files(root, &mut files);
+    collect_files(root, root, &options.ignore_dirs, &mut files);
     files.sort();
 
     let mut seen_skills: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -91,10 +104,20 @@ pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
 
     for path in files {
         let rel = normalize_rel(root, &path);
+        if matches_ignore(&rel, &options.ignore_dirs) {
+            continue;
+        }
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
+
+        if !options.include_nested_agents
+            && matches!(file_name, "AGENTS.md" | "CLAUDE.md" | "GEMINI.md")
+            && is_nested_in_skills(&rel)
+        {
+            continue;
+        }
 
         if is_rule_file(&rel, file_name) {
             if let Ok(content) = fs::read_to_string(&path) {
@@ -181,7 +204,7 @@ pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
     report
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_files(root: &Path, dir: &Path, ignore_dirs: &[String], out: &mut Vec<PathBuf>) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -194,11 +217,33 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if SKIP_DIRS.contains(&name.as_ref()) {
                 continue;
             }
-            collect_files(&path, out);
+            let rel = normalize_rel(root, &path);
+            if matches_ignore_dir(&name, &rel, ignore_dirs) {
+                continue;
+            }
+            collect_files(root, &path, ignore_dirs, out);
         } else if path.is_file() {
             out.push(path);
         }
     }
+}
+
+fn matches_ignore_dir(dir_name: &str, rel: &str, ignore_dirs: &[String]) -> bool {
+    ignore_dirs.iter().any(|raw| {
+        let pat = raw.trim().trim_matches('/');
+        !pat.is_empty() && (dir_name == pat || rel == pat || rel.contains(pat))
+    })
+}
+
+fn matches_ignore(rel: &str, ignore_dirs: &[String]) -> bool {
+    ignore_dirs.iter().any(|raw| {
+        let pat = raw.trim().trim_matches('/');
+        !pat.is_empty() && rel.contains(pat)
+    })
+}
+
+fn is_nested_in_skills(rel: &str) -> bool {
+    rel.starts_with("skills/") || rel.contains("/skills/")
 }
 
 fn normalize_rel(root: &Path, path: &Path) -> String {
