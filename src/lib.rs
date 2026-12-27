@@ -2,6 +2,7 @@
 
 pub mod baseline;
 pub mod budget;
+pub mod config;
 pub mod format;
 pub mod json;
 pub mod scanner;
@@ -14,6 +15,10 @@ pub use baseline::{
 };
 pub use budget::{
     evaluate_budget, BudgetEvaluation, BudgetOverrides, CheckResult, CheckStatus, Preset,
+};
+pub use config::{
+    default_config_json, discover_config, parse_config, read_config, resolve_config_baseline,
+    write_default_config, ProjectConfig, CONFIG_FILENAME,
 };
 pub use format::{
     format_github, format_html, format_json, format_markdown, format_markdown_summary, format_text,

@@ -65,10 +65,18 @@ inputs:
     description: "Optional maximum allowed positive total token delta vs baseline"
     required: false
     default: ""
-  version:
-    description: "Release tag to download (e.g. v0.3.0)"
+  config:
+    description: "Optional path to a .mcp-budget.json config file"
     required: false
-    default: "v0.3.0"
+    default: ""
+  no-config:
+    description: "Disable auto-discovery of .mcp-budget.json"
+    required: false
+    default: "false"
+  version:
+    description: "Release tag to download (e.g. v0.4.0)"
+    required: false
+    default: "v0.4.0"
 
 runs:
   using: "composite"
@@ -107,6 +115,8 @@ runs:
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_MAX_DELTA: ${{ inputs.max-delta }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_NO_CONFIG: ${{ inputs.no-config }}
       run: |
         set -euo pipefail
         ARGS=("${INPUT_PATH}" "--preset" "${INPUT_PRESET}" "--format" "${INPUT_FORMAT}" "--tokens-per-mcp-server" "${INPUT_TOKENS_PER_MCP}" "--top" "${INPUT_TOP}")
@@ -125,6 +135,8 @@ runs:
         [ "${INPUT_STRICT}" = "true" ] && ARGS+=("--strict")
         [ -n "${INPUT_BASELINE}" ] && ARGS+=("--baseline" "${INPUT_BASELINE}")
         [ -n "${INPUT_MAX_DELTA}" ] && ARGS+=("--max-delta" "${INPUT_MAX_DELTA}")
+        [ -n "${INPUT_CONFIG}" ] && ARGS+=("--config" "${INPUT_CONFIG}")
+        [ "${INPUT_NO_CONFIG}" = "true" ] && ARGS+=("--no-config")
 
         if [ "${INPUT_FORMAT}" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           set +e

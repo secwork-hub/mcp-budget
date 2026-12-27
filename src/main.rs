@@ -1,10 +1,12 @@
 use mcp_budget::{
-    apply_baseline_diff, compute_baseline_diff, evaluate_budget, format_github, format_html,
-    format_json, format_markdown, format_markdown_summary, format_text, format_text_summary,
-    read_baseline, scan_path, write_baseline, BudgetOverrides, Preset, ScanOptions,
+    apply_baseline_diff, compute_baseline_diff, default_config_json, discover_config,
+    evaluate_budget, format_github, format_html, format_json, format_markdown,
+    format_markdown_summary, format_text, format_text_summary, read_baseline, read_config,
+    resolve_config_baseline, scan_path, write_baseline, write_default_config, BudgetOverrides,
+    Preset, ProjectConfig, ScanOptions,
 };
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +35,14 @@ impl OutputFormat {
 
 struct CliArgs {
     path: PathBuf,
-    preset: Preset,
-    format: OutputFormat,
-    overrides: BudgetOverrides,
+    preset: Option<Preset>,
+    format: Option<OutputFormat>,
+    max_rules: Option<usize>,
+    max_other: Option<usize>,
+    max_total: Option<usize>,
+    max_file: Option<usize>,
+    tokens_per_mcp_server: Option<usize>,
+    top: Option<usize>,
     ignore_dirs: Vec<String>,
     include_nested_agents: bool,
     summary_only: bool,
@@ -43,6 +50,9 @@ struct CliArgs {
     write_baseline: Option<PathBuf>,
     baseline: Option<PathBuf>,
     max_delta: Option<usize>,
+    config: Option<PathBuf>,
+    no_config: bool,
+    init_config: Option<String>,
 }
 
 fn print_help() {
@@ -54,6 +64,9 @@ USAGE:\n\
 ARGS:\n\
     [PATH]                      Directory to scan (default: .)\n\n\
 OPTIONS:\n\
+    --config <PATH>             Load JSON config from PATH (disables auto-discovery)\n\
+    --no-config                 Disable auto-discovery of .mcp-budget.json\n\
+    --init-config <PATH|->      Write default .mcp-budget.json template (or stdout for -)\n\
     --preset <NAME>             antigravity | claude-code | cursor (default: antigravity)\n\
     --format <FMT>              text | json | markdown | github | html (default: text)\n\
     --max-rules <N>             Override rules token budget\n\
@@ -86,9 +99,14 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let _bin = args.next();
 
     let mut path: Option<PathBuf> = None;
-    let mut preset = Preset::Antigravity;
-    let mut format = OutputFormat::Text;
-    let mut overrides = BudgetOverrides::default();
+    let mut preset: Option<Preset> = None;
+    let mut format: Option<OutputFormat> = None;
+    let mut max_rules: Option<usize> = None;
+    let mut max_other: Option<usize> = None;
+    let mut max_total: Option<usize> = None;
+    let mut max_file: Option<usize> = None;
+    let mut tokens_per_mcp_server: Option<usize> = None;
+    let mut top: Option<usize> = None;
     let mut ignore_dirs = Vec::new();
     let mut include_nested_agents = false;
     let mut summary_only = false;
@@ -96,6 +114,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut write_baseline_path: Option<PathBuf> = None;
     let mut baseline_path: Option<PathBuf> = None;
     let mut max_delta: Option<usize> = None;
+    let mut config_path: Option<PathBuf> = None;
+    let mut no_config = false;
+    let mut init_config: Option<String> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -106,6 +127,19 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
             "-V" | "--version" => {
                 println!("mcp-budget {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
+            }
+            "--config" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --config".to_string())?;
+                config_path = Some(PathBuf::from(val));
+            }
+            "--no-config" => no_config = true,
+            "--init-config" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --init-config".to_string())?;
+                init_config = Some(val);
             }
             "--strict" => strict = true,
             "--include-nested-agents" => include_nested_agents = true,
@@ -135,32 +169,34 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
                 let val = args
                     .next()
                     .ok_or_else(|| "missing value for --preset".to_string())?;
-                preset = Preset::parse(&val)?;
+                preset = Some(Preset::parse(&val)?);
             }
             "--format" => {
                 let val = args
                     .next()
                     .ok_or_else(|| "missing value for --format".to_string())?;
-                format = OutputFormat::parse(&val)?;
+                format = Some(OutputFormat::parse(&val)?);
             }
             "--max-rules" => {
-                overrides.max_rules = Some(parse_usize_arg("--max-rules", args.next())?);
+                max_rules = Some(parse_usize_arg("--max-rules", args.next())?);
             }
             "--max-other" => {
-                overrides.max_other = Some(parse_usize_arg("--max-other", args.next())?);
+                max_other = Some(parse_usize_arg("--max-other", args.next())?);
             }
             "--max-total" => {
-                overrides.max_total = Some(parse_usize_arg("--max-total", args.next())?);
+                max_total = Some(parse_usize_arg("--max-total", args.next())?);
             }
             "--max-file" => {
-                overrides.max_file = Some(parse_usize_arg("--max-file", args.next())?);
+                max_file = Some(parse_usize_arg("--max-file", args.next())?);
             }
             "--tokens-per-mcp-server" => {
-                overrides.tokens_per_mcp_server =
-                    parse_usize_arg("--tokens-per-mcp-server", args.next())?;
+                tokens_per_mcp_server = Some(parse_usize_arg(
+                    "--tokens-per-mcp-server",
+                    args.next(),
+                )?);
             }
             "--top" => {
-                overrides.top = parse_usize_arg("--top", args.next())?;
+                top = Some(parse_usize_arg("--top", args.next())?);
             }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}'"));
@@ -174,15 +210,20 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         }
     }
 
-    if max_delta.is_some() && baseline_path.is_none() {
-        return Err("--max-delta requires --baseline <PATH>".to_string());
+    if config_path.is_some() && no_config {
+        return Err("cannot use --config and --no-config together".to_string());
     }
 
     Ok(Some(CliArgs {
         path: path.unwrap_or_else(|| PathBuf::from(".")),
         preset,
         format,
-        overrides,
+        max_rules,
+        max_other,
+        max_total,
+        max_file,
+        tokens_per_mcp_server,
+        top,
         ignore_dirs,
         include_nested_agents,
         summary_only,
@@ -190,7 +231,25 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         write_baseline: write_baseline_path,
         baseline: baseline_path,
         max_delta,
+        config: config_path,
+        no_config,
+        init_config,
     }))
+}
+
+fn load_effective_config(cli: &CliArgs) -> Result<(Option<PathBuf>, ProjectConfig), String> {
+    if cli.no_config {
+        return Ok((None, ProjectConfig::default()));
+    }
+    if let Some(cfg_path) = &cli.config {
+        let cfg = read_config(cfg_path)?;
+        return Ok((Some(cfg_path.clone()), cfg));
+    }
+    if let Some(discovered) = discover_config(&cli.path) {
+        let cfg = read_config(&discovered)?;
+        return Ok((Some(discovered), cfg));
+    }
+    Ok((None, ProjectConfig::default()))
 }
 
 fn main() -> ExitCode {
@@ -203,22 +262,90 @@ fn main() -> ExitCode {
         }
     };
 
+    if let Some(target) = &cli.init_config {
+        if target == "-" {
+            print!("{}", default_config_json());
+            return ExitCode::SUCCESS;
+        }
+        let path = Path::new(target);
+        if let Err(err) = write_default_config(path) {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if !cli.path.exists() {
         eprintln!("error: path '{}' does not exist", cli.path.display());
+        return ExitCode::from(2);
+    }
+
+    let (config_path, cfg) = match load_effective_config(&cli) {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let cfg_format = match cfg.format.as_deref() {
+        Some(raw) => match OutputFormat::parse(raw) {
+            Ok(fmt) => Some(fmt),
+            Err(err) => {
+                eprintln!("error: invalid config format: {err}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+
+    let preset = cli.preset.or(cfg.preset).unwrap_or(Preset::Antigravity);
+    let format = cli.format.or(cfg_format).unwrap_or(OutputFormat::Text);
+    let defaults = BudgetOverrides::default();
+    let overrides = BudgetOverrides {
+        max_rules: cli.max_rules.or(cfg.max_rules),
+        max_other: cli.max_other.or(cfg.max_other),
+        max_total: cli.max_total.or(cfg.max_total),
+        max_file: cli.max_file.or(cfg.max_file),
+        tokens_per_mcp_server: cli
+            .tokens_per_mcp_server
+            .or(cfg.tokens_per_mcp_server)
+            .unwrap_or(defaults.tokens_per_mcp_server),
+        top: cli.top.or(cfg.top).unwrap_or(defaults.top),
+    };
+    let ignore_dirs = if !cli.ignore_dirs.is_empty() {
+        cli.ignore_dirs
+    } else {
+        cfg.ignore.unwrap_or_default()
+    };
+    let include_nested_agents =
+        cli.include_nested_agents || cfg.include_nested_agents.unwrap_or(false);
+    let summary_only = cli.summary_only || cfg.summary_only.unwrap_or(false);
+    let strict = cli.strict || cfg.strict.unwrap_or(false);
+    let baseline = cli.baseline.or_else(|| {
+        cfg.baseline.as_deref().map(|b| match &config_path {
+            Some(cp) => resolve_config_baseline(cp, b),
+            None => PathBuf::from(b),
+        })
+    });
+    let max_delta = cli.max_delta.or(cfg.max_delta);
+
+    if max_delta.is_some() && baseline.is_none() {
+        eprintln!("error: --max-delta requires --baseline <PATH>");
         return ExitCode::from(2);
     }
 
     let scan = scan_path(
         &cli.path,
         &ScanOptions {
-            tokens_per_mcp_server: cli.overrides.tokens_per_mcp_server,
-            ignore_dirs: cli.ignore_dirs,
-            include_nested_agents: cli.include_nested_agents,
+            tokens_per_mcp_server: overrides.tokens_per_mcp_server,
+            ignore_dirs,
+            include_nested_agents,
         },
     );
-    let mut eval = evaluate_budget(&scan, cli.preset, &cli.overrides);
+    let mut eval = evaluate_budget(&scan, preset, &overrides);
 
-    if let Some(baseline_path) = &cli.baseline {
+    if let Some(baseline_path) = &baseline {
         let snapshot = match read_baseline(baseline_path) {
             Ok(snap) => snap,
             Err(err) => {
@@ -227,7 +354,7 @@ fn main() -> ExitCode {
             }
         };
         let diff = compute_baseline_diff(&snapshot, &eval);
-        apply_baseline_diff(&mut eval, diff, cli.max_delta);
+        apply_baseline_diff(&mut eval, diff, max_delta);
     }
 
     if let Some(write_path) = &cli.write_baseline {
@@ -237,26 +364,26 @@ fn main() -> ExitCode {
         }
     }
 
-    let output = match cli.format {
+    let output = match format {
         OutputFormat::Text => {
-            if cli.summary_only {
-                format_text_summary(&eval, cli.strict, cli.overrides.top)
+            if summary_only {
+                format_text_summary(&eval, strict, overrides.top)
             } else {
-                format_text(&eval, cli.strict, cli.overrides.top)
+                format_text(&eval, strict, overrides.top)
             }
         }
-        OutputFormat::Json => format_json(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Json => format_json(&eval, strict, overrides.top),
         OutputFormat::Markdown => {
-            if cli.summary_only {
-                format_markdown_summary(&eval, cli.strict, cli.overrides.top)
+            if summary_only {
+                format_markdown_summary(&eval, strict, overrides.top)
             } else {
-                format_markdown(&eval, cli.strict, cli.overrides.top)
+                format_markdown(&eval, strict, overrides.top)
             }
         }
-        OutputFormat::Github => format_github(&eval, cli.strict),
-        OutputFormat::Html => format_html(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Github => format_github(&eval, strict),
+        OutputFormat::Html => format_html(&eval, strict, overrides.top),
     };
     print!("{output}");
 
-    ExitCode::from(eval.exit_code(cli.strict) as u8)
+    ExitCode::from(eval.exit_code(strict) as u8)
 }
