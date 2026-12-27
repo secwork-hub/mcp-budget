@@ -54,6 +54,12 @@ mcp-budget . --format json --max-rules 10000 --max-total 30000 --max-file 4000
 
 # Emit GitHub Actions workflow annotations
 mcp-budget . --format github
+
+# Write a deterministic baseline snapshot for PR diff mode
+mcp-budget . --write-baseline baseline.json
+
+# Compare current repo against baseline and fail if total token delta exceeds 200
+mcp-budget . --baseline baseline.json --max-delta 200 --format markdown
 ```
 
 ### Options
@@ -70,6 +76,9 @@ mcp-budget . --format github
 | `--top <N>` | Show top `N` context consumers | `10` |
 | `--ignore <PATTERN>` | Skip directory name or path substring (repeatable) | None |
 | `--include-nested-agents` | Include `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` inside `skills/` directories | `false` |
+| `--write-baseline <PATH>` | Write deterministic baseline JSON snapshot | None |
+| `--baseline <PATH>` | Compare current scan against baseline JSON snapshot | None |
+| `--max-delta <N>` | Fail (exit code `1`) if total token delta vs baseline exceeds `N` | None |
 | `--summary-only` | Show totals, top items, and check counts only (`text`/`markdown`) | `false` |
 | `--strict` | Treat warnings as errors (exit code `1`) | `false` |
 | `-V`, `--version` | Print version | — |
@@ -147,6 +156,7 @@ Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `
   "duplicate_skills": [],
   "duplicate_mcp_servers": [],
   "missing_skill_frontmatter": [],
+  "baseline_diff": null,
   "items": []
 }
 ```
@@ -167,11 +177,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: secwork-hub/mcp-budget@v0.2.0
+      - uses: secwork-hub/mcp-budget@v0.3.0
         with:
           preset: antigravity
           format: markdown
           ignore: "tools,.hermes"
+          baseline: "baseline.json"
+          max-delta: "200"
           strict: "true"
 ```
 

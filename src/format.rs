@@ -1,5 +1,6 @@
 //! Output formatters: text, JSON, Markdown, GitHub Actions annotations, and HTML dashboard.
 
+use crate::baseline::{format_delta, BaselineDiff, DiffItem};
 use crate::budget::{BudgetEvaluation, CheckStatus};
 use crate::json::escape_json_string;
 use std::fmt::Write;
@@ -16,6 +17,28 @@ fn count_checks(eval: &BudgetEvaluation) -> (usize, usize, usize) {
         }
     }
     (pass, warn, fail)
+}
+
+fn collect_diff_rows<'a>(diff: &'a BaselineDiff, limit: usize) -> Vec<(&'static str, &'a DiffItem)> {
+    let mut rows = Vec::new();
+    for item in &diff.changed {
+        rows.push(("changed", item));
+    }
+    for item in &diff.added {
+        rows.push(("added", item));
+    }
+    for item in &diff.removed {
+        rows.push(("removed", item));
+    }
+    rows.sort_by(|a, b| {
+        b.1.delta
+            .cmp(&a.1.delta)
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
+    if limit > 0 {
+        rows.truncate(limit);
+    }
+    rows
 }
 
 pub fn format_text(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
@@ -63,6 +86,45 @@ fn format_text_inner(
         );
     } else {
         let _ = writeln!(out, "  Total:  {:>7} tokens", eval.total_tokens);
+    }
+
+    if let Some(diff) = &eval.baseline_diff {
+        let _ = writeln!(out, "\nBaseline diff:");
+        let _ = writeln!(
+            out,
+            "  Total:  {} ({} -> {})",
+            format_delta(diff.total_delta),
+            diff.baseline_total_tokens,
+            eval.total_tokens
+        );
+        let _ = writeln!(
+            out,
+            "  Rules:  {} ({} -> {})",
+            format_delta(diff.rules_delta),
+            diff.baseline_rules_tokens,
+            eval.rules_tokens
+        );
+        let _ = writeln!(
+            out,
+            "  Other:  {} ({} -> {}) [skills: {}, mcp: {} across {} server(s)]",
+            format_delta(diff.other_delta),
+            diff.baseline_other_tokens,
+            eval.other_tokens,
+            format_delta(diff.skills_delta),
+            format_delta(diff.mcp_delta),
+            format_delta(diff.mcp_server_delta)
+        );
+        let diff_rows = collect_diff_rows(diff, if top > 0 { top } else { 5 });
+        for (kind, item) in diff_rows {
+            let _ = writeln!(
+                out,
+                "  [{kind:<7}] {:>7} tok  {} ({} -> {})",
+                format_delta(item.delta),
+                item.path,
+                item.baseline_tokens,
+                item.current_tokens
+            );
+        }
     }
 
     if !eval.items.is_empty() && top > 0 {
@@ -192,6 +254,31 @@ pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
         true,
     );
 
+    match &eval.baseline_diff {
+        Some(diff) => {
+            out.push_str("  \"baseline_diff\": {\n");
+            let _ = writeln!(out, "    \"baseline_rules_tokens\": {},", diff.baseline_rules_tokens);
+            let _ = writeln!(out, "    \"baseline_skills_tokens\": {},", diff.baseline_skills_tokens);
+            let _ = writeln!(out, "    \"baseline_mcp_tokens\": {},", diff.baseline_mcp_tokens);
+            let _ = writeln!(out, "    \"baseline_other_tokens\": {},", diff.baseline_other_tokens);
+            let _ = writeln!(out, "    \"baseline_total_tokens\": {},", diff.baseline_total_tokens);
+            let _ = writeln!(out, "    \"baseline_mcp_server_count\": {},", diff.baseline_mcp_server_count);
+            let _ = writeln!(out, "    \"rules_delta\": {},", diff.rules_delta);
+            let _ = writeln!(out, "    \"skills_delta\": {},", diff.skills_delta);
+            let _ = writeln!(out, "    \"mcp_delta\": {},", diff.mcp_delta);
+            let _ = writeln!(out, "    \"other_delta\": {},", diff.other_delta);
+            let _ = writeln!(out, "    \"total_delta\": {},", diff.total_delta);
+            let _ = writeln!(out, "    \"mcp_server_delta\": {},", diff.mcp_server_delta);
+            write_json_diff_items(&mut out, "added", &diff.added, true);
+            write_json_diff_items(&mut out, "removed", &diff.removed, true);
+            write_json_diff_items(&mut out, "changed", &diff.changed, false);
+            out.push_str("  },\n");
+        }
+        None => {
+            out.push_str("  \"baseline_diff\": null,\n");
+        }
+    }
+
     let shown: Vec<_> = eval.items.iter().take(top).collect();
     out.push_str("  \"items\": [\n");
     for (i, item) in shown.iter().enumerate() {
@@ -210,6 +297,27 @@ pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
     out.push_str("  ]\n");
     out.push_str("}\n");
     out
+}
+
+fn write_json_diff_items(out: &mut String, key: &str, items: &[DiffItem], trailing_comma: bool) {
+    let comma = if trailing_comma { "," } else { "" };
+    if items.is_empty() {
+        let _ = writeln!(out, "    \"{key}\": []{comma}");
+        return;
+    }
+    let _ = writeln!(out, "    \"{key}\": [");
+    for (i, item) in items.iter().enumerate() {
+        let item_comma = if i + 1 == items.len() { "" } else { "," };
+        let _ = writeln!(
+            out,
+            "      {{\"path\": \"{}\", \"baseline_tokens\": {}, \"current_tokens\": {}, \"delta\": {}}}{item_comma}",
+            escape_json_string(&item.path),
+            item.baseline_tokens,
+            item.current_tokens,
+            item.delta
+        );
+    }
+    let _ = writeln!(out, "    ]{comma}");
 }
 
 fn write_json_string_array(out: &mut String, key: &str, values: &[String], trailing_comma: bool) {
@@ -283,6 +391,27 @@ fn format_markdown_inner(
         }
     }
 
+    if let Some(diff) = &eval.baseline_diff {
+        out.push_str("\n### Baseline Diff\n\n");
+        out.push_str("| Metric | Baseline | Current | Delta |\n");
+        out.push_str("| --- | ---: | ---: | ---: |\n");
+        let _ = writeln!(out, "| Rules | {} | {} | `{}` |", diff.baseline_rules_tokens, eval.rules_tokens, format_delta(diff.rules_delta));
+        let _ = writeln!(out, "| Skills | {} | {} | `{}` |", diff.baseline_skills_tokens, eval.skills_tokens, format_delta(diff.skills_delta));
+        let _ = writeln!(out, "| MCP | {} | {} | `{}` |", diff.baseline_mcp_tokens, eval.mcp_tokens, format_delta(diff.mcp_delta));
+        let _ = writeln!(out, "| Other (Skills + MCP) | {} | {} | `{}` |", diff.baseline_other_tokens, eval.other_tokens, format_delta(diff.other_delta));
+        let _ = writeln!(out, "| MCP servers | {} | {} | `{}` |", diff.baseline_mcp_server_count, eval.mcp_server_count, format_delta(diff.mcp_server_delta));
+        let _ = writeln!(out, "| **Total** | **{}** | **{}** | **`{}`** |", diff.baseline_total_tokens, eval.total_tokens, format_delta(diff.total_delta));
+
+        let diff_rows = collect_diff_rows(diff, if top > 0 { top } else { 10 });
+        if !diff_rows.is_empty() {
+            out.push_str("\n| Change | Path | Baseline | Current | Delta |\n");
+            out.push_str("| --- | --- | ---: | ---: | ---: |\n");
+            for (kind, item) in diff_rows {
+                let _ = writeln!(out, "| `{kind}` | `{}` | {} | {} | `{}` |", item.path, item.baseline_tokens, item.current_tokens, format_delta(item.delta));
+            }
+        }
+    }
+
     if !eval.items.is_empty() && top > 0 {
         out.push_str("\n### Top Context Consumers\n\n");
         out.push_str("| Category | Path | Name | Tokens | Body Tokens |\n");
@@ -329,6 +458,7 @@ fn format_markdown_inner(
 
 pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
     let mut out = String::new();
+    let mut emitted_total_delta = false;
     for check in &eval.checks {
         let level = match check.status {
             CheckStatus::Pass => "notice",
@@ -342,7 +472,20 @@ pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
             CheckStatus::Fail => "error",
         };
         let title = escape_github_property(&format!("mcp-budget:{}", check.name));
-        let msg = escape_github_data(&check.message);
+        let message = if let Some(diff) = &eval.baseline_diff {
+            match check.name.as_str() {
+                "rules-budget" => format!("{} (delta={})", check.message, format_delta(diff.rules_delta)),
+                "other-budget" => format!("{} (delta={})", check.message, format_delta(diff.other_delta)),
+                "total-budget" | "baseline-max-delta" => {
+                    emitted_total_delta = true;
+                    format!("{} (delta={})", check.message, format_delta(diff.total_delta))
+                }
+                _ => check.message.clone(),
+            }
+        } else {
+            check.message.clone()
+        };
+        let msg = escape_github_data(&message);
         match &check.file {
             Some(file) => {
                 let file_prop = escape_github_property(file);
@@ -351,6 +494,19 @@ pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
             None => {
                 let _ = writeln!(out, "::{level} title={title}::{msg}");
             }
+        }
+    }
+    if let Some(diff) = &eval.baseline_diff {
+        if !emitted_total_delta {
+            let title = escape_github_property("mcp-budget:baseline-diff");
+            let msg = escape_github_data(&format!(
+                "delta={} (rules={}, other={}, mcp_servers={})",
+                format_delta(diff.total_delta),
+                format_delta(diff.rules_delta),
+                format_delta(diff.other_delta),
+                format_delta(diff.mcp_server_delta)
+            ));
+            let _ = writeln!(out, "::notice title={title}::{msg}");
         }
     }
     out
@@ -396,6 +552,11 @@ h2{margin:24px 0 10px;font-size:15px;font-weight:600;color:var(--text)}\
 .fill{height:100%;border-radius:999px}\
 .fill-pass{background:var(--pass)}.fill-warn{background:var(--warn)}.fill-fail{background:var(--fail)}\
 .sub{margin-top:8px;color:var(--muted);font-size:12px}\
+.pill-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}\
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--track)}\
+.delta-pos{color:#ff7b72;border-color:rgba(248,81,73,.45);background:rgba(248,81,73,.14)}\
+.delta-neg{color:#56d364;border-color:rgba(46,160,67,.45);background:rgba(46,160,67,.14)}\
+.delta-zero{color:var(--muted)}\
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}\
 th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}\
 th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:#12171e}\
@@ -454,6 +615,45 @@ footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
     );
     out.push_str("</section>\n");
 
+    if let Some(diff) = &eval.baseline_diff {
+        out.push_str("<h2>Baseline Diff</h2>\n");
+        let total_cls = html_delta_class(diff.total_delta);
+        out.push_str("<div class=\"card\"><div class=\"card-title\">Total Delta vs Baseline</div>");
+        let _ = write!(
+            out,
+            "<div class=\"card-val\"><span class=\"pill {total_cls}\">{} tok</span> <span class=\"meta\">({} &rarr; {})</span></div>",
+            format_delta(diff.total_delta),
+            diff.baseline_total_tokens,
+            eval.total_tokens
+        );
+        out.push_str("<div class=\"pill-row\">");
+        write_html_delta_pill(&mut out, "Rules", diff.rules_delta);
+        write_html_delta_pill(&mut out, "Skills", diff.skills_delta);
+        write_html_delta_pill(&mut out, "MCP", diff.mcp_delta);
+        write_html_delta_pill(&mut out, "Other", diff.other_delta);
+        write_html_delta_pill(&mut out, "MCP servers", diff.mcp_server_delta);
+        out.push_str("</div></div>\n");
+
+        let diff_rows = collect_diff_rows(diff, if top > 0 { top } else { 10 });
+        if !diff_rows.is_empty() {
+            out.push_str("<h2>Changed Files vs Baseline</h2>\n");
+            out.push_str("<table><thead><tr><th>Change</th><th>Path</th><th class=\"num\">Baseline</th><th class=\"num\">Current</th><th class=\"num\">Delta</th></tr></thead><tbody>\n");
+            for (kind, item) in diff_rows {
+                let d_cls = html_delta_class(item.delta);
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\"><span class=\"pill {d_cls}\">{}</span></td></tr>",
+                    escape_html(kind),
+                    escape_html(&item.path),
+                    item.baseline_tokens,
+                    item.current_tokens,
+                    format_delta(item.delta)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+    }
+
     if !eval.items.is_empty() && top > 0 {
         out.push_str("<h2>Top Context Consumers</h2>\n");
         out.push_str("<table><thead><tr><th>Category</th><th>Path</th><th>Name</th><th class=\"num\">Tokens</th><th class=\"num\">Body Tokens</th></tr></thead><tbody>\n");
@@ -495,6 +695,26 @@ footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
     );
     out.push_str("</div>\n</body>\n</html>\n");
     out
+}
+
+fn html_delta_class(delta: isize) -> &'static str {
+    if delta > 0 {
+        "delta-pos"
+    } else if delta < 0 {
+        "delta-neg"
+    } else {
+        "delta-zero"
+    }
+}
+
+fn write_html_delta_pill(out: &mut String, label: &str, delta: isize) {
+    let cls = html_delta_class(delta);
+    let _ = write!(
+        out,
+        "<span class=\"pill {cls}\">{}: {}</span>",
+        escape_html(label),
+        format_delta(delta)
+    );
 }
 
 fn write_html_budget_card(

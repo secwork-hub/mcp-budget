@@ -1,5 +1,6 @@
 //! Budget presets, overrides, evaluation checks, and exit-code calculation.
 
+use crate::baseline::BaselineDiff;
 use crate::scanner::{Category, FindingItem, ScanReport, SecretFinding};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,7 @@ pub struct BudgetEvaluation {
     pub duplicate_mcp_servers: Vec<String>,
     pub missing_skill_frontmatter: Vec<String>,
     pub secret_findings: Vec<SecretFinding>,
+    pub baseline_diff: Option<BaselineDiff>,
 }
 
 impl BudgetEvaluation {
@@ -253,6 +255,7 @@ pub fn evaluate_budget(
         duplicate_mcp_servers: scan.duplicate_mcp_servers.clone(),
         missing_skill_frontmatter: scan.missing_skill_frontmatter.clone(),
         secret_findings: scan.secret_findings.clone(),
+        baseline_diff: None,
     }
 }
 

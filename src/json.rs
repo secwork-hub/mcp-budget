@@ -28,6 +28,24 @@ impl JsonValue {
         }
     }
 
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            JsonValue::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn as_usize(&self) -> Option<usize> {
+        let n = self.as_f64()?;
+        if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
+            return None;
+        }
+        if n > usize::MAX as f64 {
+            return None;
+        }
+        Some(n as usize)
+    }
+
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         self.as_object().and_then(|map| map.get(key))
     }

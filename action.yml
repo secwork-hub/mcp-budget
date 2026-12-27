@@ -57,10 +57,18 @@ inputs:
     description: "Treat warnings as errors (exit code 1)"
     required: false
     default: "false"
-  version:
-    description: "Release tag to download (e.g. v0.2.0)"
+  baseline:
+    description: "Optional path to a baseline JSON snapshot for PR diff mode"
     required: false
-    default: "v0.2.0"
+    default: ""
+  max-delta:
+    description: "Optional maximum allowed positive total token delta vs baseline"
+    required: false
+    default: ""
+  version:
+    description: "Release tag to download (e.g. v0.3.0)"
+    required: false
+    default: "v0.3.0"
 
 runs:
   using: "composite"
@@ -97,6 +105,8 @@ runs:
         INPUT_INCLUDE_NESTED_AGENTS: ${{ inputs.include-nested-agents }}
         INPUT_SUMMARY_ONLY: ${{ inputs.summary-only }}
         INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_MAX_DELTA: ${{ inputs.max-delta }}
       run: |
         set -euo pipefail
         ARGS=("${INPUT_PATH}" "--preset" "${INPUT_PRESET}" "--format" "${INPUT_FORMAT}" "--tokens-per-mcp-server" "${INPUT_TOKENS_PER_MCP}" "--top" "${INPUT_TOP}")
@@ -113,6 +123,8 @@ runs:
         [ "${INPUT_INCLUDE_NESTED_AGENTS}" = "true" ] && ARGS+=("--include-nested-agents")
         [ "${INPUT_SUMMARY_ONLY}" = "true" ] && ARGS+=("--summary-only")
         [ "${INPUT_STRICT}" = "true" ] && ARGS+=("--strict")
+        [ -n "${INPUT_BASELINE}" ] && ARGS+=("--baseline" "${INPUT_BASELINE}")
+        [ -n "${INPUT_MAX_DELTA}" ] && ARGS+=("--max-delta" "${INPUT_MAX_DELTA}")
 
         if [ "${INPUT_FORMAT}" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           set +e
