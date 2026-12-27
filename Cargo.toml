@@ -1,0 +1,12 @@
+[package]
+name = "mcp-budget"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+readme = "README.md"
+description = "Zero-dependency Rust CLI and GitHub Action to budget AI agent context (rules, skills, and MCP servers)."
+repository = "https://github.com/secwork-hub/mcp-budget"
+keywords = ["mcp", "llm", "context", "budget", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]

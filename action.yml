@@ -1,0 +1,104 @@
+name: "mcp-budget"
+description: "Zero-dependency context budget linter for AI agent rules, skills, and MCP server configs."
+branding:
+  icon: "sliders"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory to scan"
+    required: false
+    default: "."
+  preset:
+    description: "Budget preset: antigravity, claude-code, or cursor"
+    required: false
+    default: "antigravity"
+  format:
+    description: "Output format: text, json, markdown, or github"
+    required: false
+    default: "markdown"
+  max-rules:
+    description: "Override rules token budget"
+    required: false
+    default: ""
+  max-other:
+    description: "Override skills + MCP token budget"
+    required: false
+    default: ""
+  max-total:
+    description: "Optional combined total token budget"
+    required: false
+    default: ""
+  max-file:
+    description: "Optional per-file token cap"
+    required: false
+    default: ""
+  tokens-per-mcp-server:
+    description: "Default estimated tokens per MCP server"
+    required: false
+    default: "800"
+  top:
+    description: "Number of top consumers to show"
+    required: false
+    default: "10"
+  strict:
+    description: "Treat warnings as errors (exit code 1)"
+    required: false
+    default: "false"
+  version:
+    description: "Release tag to download (e.g. v0.1.0)"
+    required: false
+    default: "v0.1.0"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download and verify mcp-budget binary
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BASE_URL="https://github.com/secwork-hub/mcp-budget/releases/download/${VERSION}"
+        ASSET="mcp-budget-${VERSION}-x86_64-linux.tar.gz"
+        TMP_DIR="$(mktemp -d)"
+        curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+        curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+        (cd "${TMP_DIR}" && grep " ${ASSET}$" SHA256SUMS.txt | sha256sum -c -)
+        tar -xzf "${TMP_DIR}/${ASSET}" -C "${TMP_DIR}"
+        install -m 0755 "${TMP_DIR}/mcp-budget" "${RUNNER_TEMP}/mcp-budget"
+        echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
+
+    - name: Run mcp-budget
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_PRESET: ${{ inputs.preset }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_MAX_RULES: ${{ inputs.max-rules }}
+        INPUT_MAX_OTHER: ${{ inputs.max-other }}
+        INPUT_MAX_TOTAL: ${{ inputs.max-total }}
+        INPUT_MAX_FILE: ${{ inputs.max-file }}
+        INPUT_TOKENS_PER_MCP: ${{ inputs.tokens-per-mcp-server }}
+        INPUT_TOP: ${{ inputs.top }}
+        INPUT_STRICT: ${{ inputs.strict }}
+      run: |
+        set -euo pipefail
+        ARGS=("${INPUT_PATH}" "--preset" "${INPUT_PRESET}" "--format" "${INPUT_FORMAT}" "--tokens-per-mcp-server" "${INPUT_TOKENS_PER_MCP}" "--top" "${INPUT_TOP}")
+        [ -n "${INPUT_MAX_RULES}" ] && ARGS+=("--max-rules" "${INPUT_MAX_RULES}")
+        [ -n "${INPUT_MAX_OTHER}" ] && ARGS+=("--max-other" "${INPUT_MAX_OTHER}")
+        [ -n "${INPUT_MAX_TOTAL}" ] && ARGS+=("--max-total" "${INPUT_MAX_TOTAL}")
+        [ -n "${INPUT_MAX_FILE}" ] && ARGS+=("--max-file" "${INPUT_MAX_FILE}")
+        [ "${INPUT_STRICT}" = "true" ] && ARGS+=("--strict")
+
+        if [ "${INPUT_FORMAT}" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          set +e
+          OUT="$(mcp-budget "${ARGS[@]}")"
+          CODE=$?
+          set -e
+          printf '%s\n' "${OUT}"
+          printf '%s\n' "${OUT}" >> "${GITHUB_STEP_SUMMARY}"
+          exit "${CODE}"
+        else
+          mcp-budget "${ARGS[@]}"
+        fi
