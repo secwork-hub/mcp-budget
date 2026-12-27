@@ -531,7 +531,7 @@ fn write_html_budget_card(
             out.push_str("<div class=\"bar\"><div class=\"fill fill-pass\" style=\"width:0%\"></div></div>");
         }
     }
-    let _ = write!(out, "<div class=\"sub\">{subtitle}</div></div>\n");
+    let _ = writeln!(out, "<div class=\"sub\">{subtitle}</div></div>");
 }
 
 fn escape_html(s: &str) -> String {
