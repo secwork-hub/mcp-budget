@@ -1,2 +1,163 @@
 # mcp-budget
-Zero-dependency Rust CLI &amp; GitHub Action to audit MCP, Skills, and Rules token budgets for AI coding agents
+
+**Zero-dependency Rust CLI and GitHub Action to budget AI agent context.**
+
+Every always-on rule file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/*`), skill catalog entry (`SKILL.md`), and MCP server definition competes for your agent's context window. Over time, silent bloat degrades instruction following, spikes latency, and wastes tokens—and stray plaintext API keys end up checked into MCP config files.
+
+`mcp-budget` scans your repository offline using **pure Rust `std` (0 external dependencies)**, estimates token usage deterministically across English, Cyrillic, CJK, JSON, and code, flags duplicates and missing frontmatter, and catches hardcoded secret prefixes with **strict value redaction**.
+
+## Privacy & Zero-Dependency Guarantee
+
+- **0 external crates** in `Cargo.toml` — auditable pure Rust standard library only.
+- **Offline by design** — no telemetry, no network calls, no LLM API requests.
+- **Strict secret redaction** — when checking MCP `env`/`headers` for prefixes (`sk-`, `ghp_`, `glpat-`, `AIza`, `xoxb-`, `Bearer `), `mcp-budget` only records the file path, JSON key name, and matched prefix. **Secret values are never stored, logged, or emitted** in any output format.
+
+## Install
+
+Build from source:
+
+```bash
+cargo install --path .
+```
+
+Or download a prebuilt binary from [GitHub Releases](https://github.com/secwork-hub/mcp-budget/releases) (Linux `x86_64` and Windows `x86_64` with `SHA256SUMS.txt`).
+
+## CLI Usage
+
+```bash
+mcp-budget [PATH] [OPTIONS]
+```
+
+Common examples:
+
+```bash
+# Scan current repo with default Antigravity preset
+mcp-budget
+
+# Enforce Claude Code preset and fail on warnings
+mcp-budget . --preset claude-code --strict
+
+# Emit Markdown report for PR comments / GITHUB_STEP_SUMMARY
+mcp-budget . --preset cursor --format markdown
+
+# Emit machine-readable JSON with custom caps
+mcp-budget . --format json --max-rules 10000 --max-total 30000 --max-file 4000
+
+# Emit GitHub Actions workflow annotations
+mcp-budget . --format github
+```
+
+### Options
+
+| Flag | Description | Default |
+| --- | --- | --- |
+| `--preset <NAME>` | `antigravity`, `claude-code`, or `cursor` | `antigravity` |
+| `--format <FMT>` | `text`, `json`, `markdown`, or `github` | `text` |
+| `--max-rules <N>` | Override rules token budget | Preset default |
+| `--max-other <N>` | Override skills + MCP token budget | Preset default |
+| `--max-total <N>` | Enforce combined total token budget | None |
+| `--max-file <N>` | Enforce per-file token cap | None |
+| `--tokens-per-mcp-server <N>` | Fallback estimate per MCP server (when no `mcp/<server>/*.json` schemas exist) | `800` |
+| `--top <N>` | Show top `N` context consumers | `10` |
+| `--strict` | Treat warnings as errors (exit code `1`) | `false` |
+| `-V`, `--version` | Print version | — |
+| `-h`, `--help` | Print help | — |
+
+### Exit Codes
+
+- `0` — Pass (or warnings only without `--strict`)
+- `1` — Budget failure, per-file cap violation, redacted plaintext secret finding, or warning with `--strict`
+- `2` — CLI usage error or missing path
+
+## Presets
+
+| Preset | Rules Budget | Other Budget (Skills + MCP) |
+| --- | ---: | ---: |
+| `antigravity` | `20,000` | `20,000` |
+| `claude-code` | `15,000` | `30,000` |
+| `cursor` | `12,000` | `25,000` |
+
+## What Gets Scanned
+
+- **Rules:** `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.md|*.mdc`, `.gemini/**/rules/*.md`, `.claude/rules/*.md`, `rules/*.md`
+- **Skills:** `**/SKILL.md` (parses YAML frontmatter `name:` and `description:` for catalog tokens vs. full body tokens; detects duplicate skill names and missing frontmatter)
+- **MCP Configs:** `mcp.json`, `.mcp.json`, `mcp_config.json`, `claude_desktop_config.json`, `.cursor/mcp.json`, `.gemini/**/mcp_config.json` (counts `mcpServers`, detects duplicate server names across configs, uses nearby `mcp/<server>/*.json` schema tokens if present or `--tokens-per-mcp-server` otherwise, and scans `env`/`headers` for hardcoded secret prefixes)
+
+Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `__pycache__`.
+
+## Output Examples
+
+### `--format markdown`
+
+```markdown
+## mcp-budget Report (`antigravity` — **PASS**)
+
+| Category | Tokens | Budget | Utilization |
+| --- | ---: | ---: | ---: |
+| Rules | 1240 | 20000 | 6.2% |
+| Other (Skills + MCP) | 1648 | 20000 | 8.2% |
+| Skills (catalog) | 48 | — | — |
+| MCP (2 server(s)) | 1600 | — | — |
+| **Total** | **2888** | — | — |
+```
+
+### `--format github`
+
+```text
+::notice title=mcp-budget%3Arules-budget::1240 / 20000 tokens (6.2%)
+::error file=mcp.json,title=mcp-budget%3Aplaintext-secret::possible hardcoded secret in 'api.env.API_KEY' (prefix 'sk-...', value redacted)
+```
+
+### `--format json`
+
+```json
+{
+  "preset": "antigravity",
+  "strict": false,
+  "status": "pass",
+  "exit_code": 0,
+  "totals": {
+    "rules_tokens": 1240,
+    "max_rules": 20000,
+    "rules_utilization_pct": 6.2,
+    "skills_tokens": 48,
+    "mcp_tokens": 1600,
+    "mcp_server_count": 2,
+    "other_tokens": 1648,
+    "max_other": 20000,
+    "other_utilization_pct": 8.2,
+    "total_tokens": 2888,
+    "max_total": null,
+    "total_utilization_pct": null
+  },
+  "checks": [],
+  "secret_findings": [],
+  "duplicate_skills": [],
+  "duplicate_mcp_servers": [],
+  "missing_skill_frontmatter": [],
+  "items": []
+}
+```
+
+## GitHub Action
+
+```yaml
+name: Context Budget
+on:
+  pull_request:
+
+jobs:
+  budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: secwork-hub/mcp-budget@v0.1.0
+        with:
+          preset: antigravity
+          format: markdown
+          strict: "true"
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,174 @@
+use mcp_budget::{
+    evaluate_budget, format_github, format_json, format_markdown, format_text, scan_path,
+    BudgetOverrides, Preset, ScanOptions,
+};
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Text,
+    Json,
+    Markdown,
+    Github,
+}
+
+impl OutputFormat {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.to_ascii_lowercase().as_str() {
+            "text" => Ok(OutputFormat::Text),
+            "json" => Ok(OutputFormat::Json),
+            "markdown" | "md" => Ok(OutputFormat::Markdown),
+            "github" | "gha" => Ok(OutputFormat::Github),
+            other => Err(format!(
+                "unknown format '{other}' (expected text, json, markdown, or github)"
+            )),
+        }
+    }
+}
+
+struct CliArgs {
+    path: PathBuf,
+    preset: Preset,
+    format: OutputFormat,
+    overrides: BudgetOverrides,
+    strict: bool,
+}
+
+fn print_help() {
+    println!(
+        "mcp-budget {}\n\
+Zero-dependency CLI to budget AI agent context (rules, skills, and MCP servers).\n\n\
+USAGE:\n\
+    mcp-budget [PATH] [OPTIONS]\n\n\
+ARGS:\n\
+    [PATH]                      Directory to scan (default: .)\n\n\
+OPTIONS:\n\
+    --preset <NAME>             antigravity | claude-code | cursor (default: antigravity)\n\
+    --format <FMT>              text | json | markdown | github (default: text)\n\
+    --max-rules <N>             Override rules token budget\n\
+    --max-other <N>             Override skills + MCP token budget\n\
+    --max-total <N>             Enforce combined total token budget\n\
+    --max-file <N>              Enforce per-file token cap\n\
+    --tokens-per-mcp-server <N> Default token estimate per MCP server (default: 800)\n\
+    --top <N>                   Show top N items (default: 10)\n\
+    --strict                    Treat warnings as errors (exit code 1)\n\
+    -V, --version               Print version information\n\
+    -h, --help                  Print help information",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn parse_usize_arg(flag: &str, value: Option<String>) -> Result<usize, String> {
+    let raw = value.ok_or_else(|| format!("missing value for {flag}"))?;
+    raw.parse::<usize>()
+        .map_err(|_| format!("invalid integer '{raw}' for {flag}"))
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>, String> {
+    let mut args = iter.into_iter();
+    let _bin = args.next();
+
+    let mut path: Option<PathBuf> = None;
+    let mut preset = Preset::Antigravity;
+    let mut format = OutputFormat::Text;
+    let mut overrides = BudgetOverrides::default();
+    let mut strict = false;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                println!("mcp-budget {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--strict" => strict = true,
+            "--preset" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --preset".to_string())?;
+                preset = Preset::parse(&val)?;
+            }
+            "--format" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --format".to_string())?;
+                format = OutputFormat::parse(&val)?;
+            }
+            "--max-rules" => {
+                overrides.max_rules = Some(parse_usize_arg("--max-rules", args.next())?);
+            }
+            "--max-other" => {
+                overrides.max_other = Some(parse_usize_arg("--max-other", args.next())?);
+            }
+            "--max-total" => {
+                overrides.max_total = Some(parse_usize_arg("--max-total", args.next())?);
+            }
+            "--max-file" => {
+                overrides.max_file = Some(parse_usize_arg("--max-file", args.next())?);
+            }
+            "--tokens-per-mcp-server" => {
+                overrides.tokens_per_mcp_server =
+                    parse_usize_arg("--tokens-per-mcp-server", args.next())?;
+            }
+            "--top" => {
+                overrides.top = parse_usize_arg("--top", args.next())?;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option '{other}'"));
+            }
+            positional => {
+                if path.is_some() {
+                    return Err(format!("unexpected extra argument '{positional}'"));
+                }
+                path = Some(PathBuf::from(positional));
+            }
+        }
+    }
+
+    Ok(Some(CliArgs {
+        path: path.unwrap_or_else(|| PathBuf::from(".")),
+        preset,
+        format,
+        overrides,
+        strict,
+    }))
+}
+
+fn main() -> ExitCode {
+    let cli = match parse_args(env::args()) {
+        Ok(Some(args)) => args,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if !cli.path.exists() {
+        eprintln!("error: path '{}' does not exist", cli.path.display());
+        return ExitCode::from(2);
+    }
+
+    let scan = scan_path(
+        &cli.path,
+        &ScanOptions {
+            tokens_per_mcp_server: cli.overrides.tokens_per_mcp_server,
+        },
+    );
+    let eval = evaluate_budget(&scan, cli.preset, &cli.overrides);
+
+    let output = match cli.format {
+        OutputFormat::Text => format_text(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Json => format_json(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Markdown => format_markdown(&eval, cli.strict, cli.overrides.top),
+        OutputFormat::Github => format_github(&eval, cli.strict),
+    };
+    print!("{output}");
+
+    ExitCode::from(eval.exit_code(cli.strict) as u8)
+}
