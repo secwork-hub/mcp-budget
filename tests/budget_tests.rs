@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.3.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.4.0");
 }
 
 #[test]
@@ -854,4 +854,211 @@ fn test_format_github_baseline_diff_notice_without_max_delta() {
 
     let gha = format_github(&curr_eval, false);
     assert!(gha.contains("::notice title=mcp-budget%3Abaseline-diff::delta=+"));
+}
+
+// ---- v0.4.0: .mcp-budget.json config & CLI tests ----
+
+#[test]
+fn test_parse_config_valid_full_and_nulls() {
+    let raw = r#"{
+        "preset": "claude-code",
+        "format": "json",
+        "max_rules": 12000,
+        "max_other": 18000,
+        "max_total": 25000,
+        "max_file": null,
+        "tokens_per_mcp_server": 600,
+        "top": 5,
+        "ignore": ["tools", ".hermes"],
+        "include_nested_agents": true,
+        "summary_only": false,
+        "strict": true,
+        "baseline": "baseline.json",
+        "max_delta": 150
+    }"#;
+    let cfg = mcp_budget::parse_config(raw).expect("valid config");
+    assert_eq!(cfg.preset, Some(Preset::ClaudeCode));
+    assert_eq!(cfg.format.as_deref(), Some("json"));
+    assert_eq!(cfg.max_rules, Some(12000));
+    assert_eq!(cfg.max_other, Some(18000));
+    assert_eq!(cfg.max_total, Some(25000));
+    assert_eq!(cfg.max_file, None);
+    assert_eq!(cfg.tokens_per_mcp_server, Some(600));
+    assert_eq!(cfg.top, Some(5));
+    assert_eq!(
+        cfg.ignore,
+        Some(vec!["tools".to_string(), ".hermes".to_string()])
+    );
+    assert_eq!(cfg.include_nested_agents, Some(true));
+    assert_eq!(cfg.summary_only, Some(false));
+    assert_eq!(cfg.strict, Some(true));
+    assert_eq!(cfg.baseline.as_deref(), Some("baseline.json"));
+    assert_eq!(cfg.max_delta, Some(150));
+}
+
+#[test]
+fn test_parse_config_errors() {
+    assert!(mcp_budget::parse_config("not json").is_err());
+    assert!(mcp_budget::parse_config("[]").is_err());
+    assert!(mcp_budget::parse_config(r#"{"unknown_key": 1}"#).is_err());
+    assert!(mcp_budget::parse_config(r#"{"max_total": "bad"}"#).is_err());
+    assert!(mcp_budget::parse_config(r#"{"preset": "nope"}"#).is_err());
+    assert!(mcp_budget::parse_config(r#"{"strict": "yes"}"#).is_err());
+    assert!(mcp_budget::parse_config(r#"{"ignore": [123]}"#).is_err());
+}
+
+#[test]
+fn test_default_config_json_round_trip() {
+    let raw = mcp_budget::default_config_json();
+    let cfg = mcp_budget::parse_config(&raw).expect("default config must parse cleanly");
+    assert_eq!(cfg.preset, Some(Preset::Antigravity));
+    assert_eq!(cfg.format.as_deref(), Some("text"));
+    assert_eq!(cfg.max_rules, Some(20000));
+    assert_eq!(cfg.max_other, Some(20000));
+    assert_eq!(cfg.tokens_per_mcp_server, Some(800));
+    assert_eq!(cfg.top, Some(10));
+    assert_eq!(cfg.ignore, Some(Vec::new()));
+    assert_eq!(cfg.strict, Some(false));
+}
+
+#[test]
+fn test_discover_config_dir_and_file() {
+    let tmp = TempDir::new("discover_cfg");
+    assert!(mcp_budget::discover_config(tmp.path()).is_none());
+
+    tmp.write("AGENTS.md", "hello world");
+    tmp.write(".mcp-budget.json", "{}");
+    let expected = tmp.path().join(".mcp-budget.json");
+    assert_eq!(mcp_budget::discover_config(tmp.path()), Some(expected.clone()));
+    assert_eq!(
+        mcp_budget::discover_config(&tmp.path().join("AGENTS.md")),
+        Some(expected)
+    );
+}
+
+#[test]
+fn test_cli_auto_discovery_applies_config() {
+    let tmp = TempDir::new("cli_autodiscover");
+    tmp.write("AGENTS.md", "one two three four five six seven eight nine ten");
+    tmp.write(
+        ".mcp-budget.json",
+        r#"{"format": "json", "max_total": 1, "preset": "cursor"}"#,
+    );
+
+    let bin = env!("CARGO_BIN_EXE_mcp-budget");
+    let out = std::process::Command::new(bin)
+        .arg(tmp.path())
+        .output()
+        .expect("run mcp-budget");
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_json(&stdout).expect("valid json output from auto-discovered format");
+    assert_eq!(parsed.get("preset").and_then(|v| v.as_str()), Some("cursor"));
+    assert_eq!(parsed.get("status").and_then(|v| v.as_str()), Some("fail"));
+}
+
+#[test]
+fn test_cli_no_config_disables_auto_discovery() {
+    let tmp = TempDir::new("cli_noconfig");
+    tmp.write("AGENTS.md", "one two three four five six");
+    tmp.write(
+        ".mcp-budget.json",
+        r#"{"format": "json", "max_total": 1}"#,
+    );
+
+    let bin = env!("CARGO_BIN_EXE_mcp-budget");
+    let out = std::process::Command::new(bin)
+        .arg(tmp.path())
+        .arg("--no-config")
+        .output()
+        .expect("run mcp-budget");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("PASS"));
+}
+
+#[test]
+fn test_cli_explicit_config_and_errors() {
+    let tmp = TempDir::new("cli_explicit_cfg");
+    tmp.write("AGENTS.md", "alpha beta gamma");
+    tmp.write(
+        "custom.json",
+        r#"{"format": "json", "preset": "claude-code"}"#,
+    );
+
+    let bin = env!("CARGO_BIN_EXE_mcp-budget");
+    let ok = std::process::Command::new(bin)
+        .arg(tmp.path())
+        .arg("--config")
+        .arg(tmp.path().join("custom.json"))
+        .output()
+        .expect("run mcp-budget with --config");
+    assert_eq!(ok.status.code(), Some(0));
+    let parsed = parse_json(&String::from_utf8_lossy(&ok.stdout)).expect("valid json");
+    assert_eq!(
+        parsed.get("preset").and_then(|v| v.as_str()),
+        Some("claude-code")
+    );
+
+    let missing = std::process::Command::new(bin)
+        .arg(tmp.path())
+        .arg("--config")
+        .arg(tmp.path().join("does-not-exist.json"))
+        .output()
+        .expect("run mcp-budget with missing --config");
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("failed to read config"));
+}
+
+#[test]
+fn test_cli_flags_override_config() {
+    let tmp = TempDir::new("cli_override_cfg");
+    tmp.write("AGENTS.md", "one two three four five six");
+    tmp.write(
+        ".mcp-budget.json",
+        r#"{"preset": "cursor", "format": "markdown", "max_total": 1}"#,
+    );
+
+    let bin = env!("CARGO_BIN_EXE_mcp-budget");
+    let out = std::process::Command::new(bin)
+        .arg(tmp.path())
+        .arg("--preset")
+        .arg("antigravity")
+        .arg("--format")
+        .arg("json")
+        .arg("--max-total")
+        .arg("5000")
+        .output()
+        .expect("run mcp-budget with overrides");
+    assert_eq!(out.status.code(), Some(0));
+    let parsed = parse_json(&String::from_utf8_lossy(&out.stdout)).expect("valid json");
+    assert_eq!(
+        parsed.get("preset").and_then(|v| v.as_str()),
+        Some("antigravity")
+    );
+    assert_eq!(parsed.get("status").and_then(|v| v.as_str()), Some("pass"));
+}
+
+#[test]
+fn test_cli_init_config_stdout_and_file() {
+    let bin = env!("CARGO_BIN_EXE_mcp-budget");
+    let stdout_run = std::process::Command::new(bin)
+        .arg("--init-config")
+        .arg("-")
+        .output()
+        .expect("run --init-config -");
+    assert_eq!(stdout_run.status.code(), Some(0));
+    let stdout_text = String::from_utf8_lossy(&stdout_run.stdout);
+    mcp_budget::parse_config(&stdout_text).expect("stdout template must be valid config");
+
+    let tmp = TempDir::new("cli_init_cfg_file");
+    let out_path = tmp.path().join("nested").join(".mcp-budget.json");
+    let file_run = std::process::Command::new(bin)
+        .arg("--init-config")
+        .arg(&out_path)
+        .output()
+        .expect("run --init-config <path>");
+    assert_eq!(file_run.status.code(), Some(0));
+    let written = std::fs::read_to_string(&out_path).expect("config file written");
+    mcp_budget::parse_config(&written).expect("written template must be valid config");
 }

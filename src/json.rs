@@ -46,6 +46,20 @@ impl JsonValue {
         Some(n as usize)
     }
 
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        match self {
+            JsonValue::Array(items) => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
         self.as_object().and_then(|map| map.get(key))
     }

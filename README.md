@@ -60,12 +60,23 @@ mcp-budget . --write-baseline baseline.json
 
 # Compare current repo against baseline and fail if total token delta exceeds 200
 mcp-budget . --baseline baseline.json --max-delta 200 --format markdown
+
+# Generate a default .mcp-budget.json config file (or print to stdout with '-')
+mcp-budget --init-config .mcp-budget.json
+mcp-budget --init-config -
+
+# Use an explicit config file or disable .mcp-budget.json auto-discovery
+mcp-budget . --config custom-budget.json
+mcp-budget . --no-config
 ```
 
 ### Options
 
 | Flag | Description | Default |
 | --- | --- | --- |
+| `--config <PATH>` | Load JSON config from `PATH` (disables auto-discovery) | Auto-discovered `.mcp-budget.json` |
+| `--no-config` | Disable auto-discovery of `.mcp-budget.json` | `false` |
+| `--init-config <PATH\|->` | Write default `.mcp-budget.json` template (stdout for `-`) | — |
 | `--preset <NAME>` | `antigravity`, `claude-code`, or `cursor` | `antigravity` |
 | `--format <FMT>` | `text`, `json`, `markdown`, `github`, or `html` | `text` |
 | `--max-rules <N>` | Override rules token budget | Preset default |
@@ -89,6 +100,37 @@ mcp-budget . --baseline baseline.json --max-delta 200 --format markdown
 - `0` — Pass (or warnings only without `--strict`)
 - `1` — Budget failure, per-file cap violation, redacted plaintext secret finding, or warning with `--strict`
 - `2` — CLI usage error or missing path
+
+## Project Config (`.mcp-budget.json`)
+
+When scanning a directory without `--config` or `--no-config`, `mcp-budget` automatically checks for `.mcp-budget.json` in the target directory (or the parent directory when scanning a single file). **CLI flags always override config file values**, and config file values override built-in defaults.
+
+Generate a starter config with:
+
+```bash
+mcp-budget --init-config .mcp-budget.json
+```
+
+Supported JSON keys (all optional; `null` is treated as unset; unknown keys are rejected):
+
+```json
+{
+  "preset": "antigravity",
+  "format": "text",
+  "max_rules": 20000,
+  "max_other": 20000,
+  "max_total": null,
+  "max_file": null,
+  "tokens_per_mcp_server": 800,
+  "top": 10,
+  "ignore": [],
+  "include_nested_agents": false,
+  "summary_only": false,
+  "strict": false,
+  "baseline": null,
+  "max_delta": null
+}
+```
 
 ## Presets
 
@@ -177,7 +219,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: secwork-hub/mcp-budget@v0.3.0
+      - uses: secwork-hub/mcp-budget@v0.4.0
         with:
           preset: antigravity
           format: markdown
