@@ -61,6 +61,12 @@ mcp-budget . --write-baseline baseline.json
 # Compare current repo against baseline and fail if total token delta exceeds 200
 mcp-budget . --baseline baseline.json --max-delta 200 --format markdown
 
+# Compare static inventory against a JSON or JSONL session trace and cap injected tokens
+mcp-budget . --trace session.jsonl --max-injected 12000 --format markdown
+
+# Cap static & trace per-server MCP breakdown output
+mcp-budget . --trace session.jsonl --top-servers 5
+
 # Generate a default .mcp-budget.json config file (or print to stdout with '-')
 mcp-budget --init-config .mcp-budget.json
 mcp-budget --init-config -
@@ -85,11 +91,14 @@ mcp-budget . --no-config
 | `--max-file <N>` | Enforce per-file token cap | None |
 | `--tokens-per-mcp-server <N>` | Fallback estimate per MCP server (when no `mcp/<server>/*.json` schemas exist) | `800` |
 | `--top <N>` | Show top `N` context consumers | `10` |
+| `--top-servers <N>` | Show top `N` MCP servers in per-server breakdown | `--top` |
 | `--ignore <PATTERN>` | Skip directory name or path substring (repeatable) | None |
 | `--include-nested-agents` | Include `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` inside `skills/` directories | `false` |
 | `--write-baseline <PATH>` | Write deterministic baseline JSON snapshot | None |
 | `--baseline <PATH>` | Compare current scan against baseline JSON snapshot | None |
 | `--max-delta <N>` | Fail (exit code `1`) if total token delta vs baseline exceeds `N` | None |
+| `--trace <PATH>` | Compare static inventory against a JSON/JSONL session trace | None |
+| `--max-injected <N>` | Fail (exit code `1`) if session-injected tokens exceed `N` | None |
 | `--summary-only` | Show totals, top items, and check counts only (`text`/`markdown`) | `false` |
 | `--strict` | Treat warnings as errors (exit code `1`) | `false` |
 | `-V`, `--version` | Print version | — |
@@ -128,9 +137,21 @@ Supported JSON keys (all optional; `null` is treated as unset; unknown keys are 
   "summary_only": false,
   "strict": false,
   "baseline": null,
-  "max_delta": null
+  "max_delta": null,
+  "trace": null,
+  "max_injected": null
 }
 ```
+
+## Session Trace Comparison & Per-Server MCP Breakdown
+
+Pass `--trace <PATH>` with either a JSONL log (one JSON record per line, skipping blank lines) or a single JSON object/array trace to measure actual session-injected context against your static repository inventory:
+
+- **System/developer instructions** — tokens from `role == "system"|"developer"`, `type == "system"`, or string/array `system` fields.
+- **Tool/MCP schemas** — tokens from `tools`, `tool_definitions`, `functions`, or `mcp_servers` fields, including total definitions and unique tool names.
+- **Injection ratio & lazy loading** — compares `total_injected_tokens` to static inventory `total_tokens`, and counts how many static items were referenced in the trace vs stayed on-demand/skipped.
+- **Per-server MCP breakdown** — groups static MCP configs and trace tools by server prefix (`mcp__<server>__<tool>`, `mcp_<server>_<tool>`, `<server>__<tool>`, `<server>:<tool>`, or `unscoped`), sorted descending by tokens across `text`, `markdown`, `json`, and `html`.
+- **Budget gate (`--max-injected <N>`)** — fails with exit code `1` (and emits a GitHub Actions error annotation in `--format github`) when `total_injected_tokens > N`.
 
 ## Presets
 
@@ -198,7 +219,9 @@ Noisy directories are skipped automatically: `.git`, `node_modules`, `target`, `
   "duplicate_skills": [],
   "duplicate_mcp_servers": [],
   "missing_skill_frontmatter": [],
+  "server_breakdown": [],
   "baseline_diff": null,
+  "session_trace": null,
   "items": []
 }
 ```
@@ -219,13 +242,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: secwork-hub/mcp-budget@v0.4.0
+      - uses: secwork-hub/mcp-budget@v0.5.0
         with:
           preset: antigravity
           format: markdown
           ignore: "tools,.hermes"
           baseline: "baseline.json"
           max-delta: "200"
+          trace: "session.jsonl"
+          max-injected: "12000"
           strict: "true"
 ```
 

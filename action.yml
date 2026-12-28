@@ -65,6 +65,14 @@ inputs:
     description: "Optional maximum allowed positive total token delta vs baseline"
     required: false
     default: ""
+  trace:
+    description: "Optional path to a JSON or JSONL session trace for static-vs-injected comparison"
+    required: false
+    default: ""
+  max-injected:
+    description: "Optional maximum allowed total injected tokens from session trace"
+    required: false
+    default: ""
   config:
     description: "Optional path to a .mcp-budget.json config file"
     required: false
@@ -74,9 +82,9 @@ inputs:
     required: false
     default: "false"
   version:
-    description: "Release tag to download (e.g. v0.4.0)"
+    description: "Release tag to download (e.g. v0.5.0)"
     required: false
-    default: "v0.4.0"
+    default: "v0.5.0"
 
 runs:
   using: "composite"
@@ -115,6 +123,8 @@ runs:
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_MAX_DELTA: ${{ inputs.max-delta }}
+        INPUT_TRACE: ${{ inputs.trace }}
+        INPUT_MAX_INJECTED: ${{ inputs.max-injected }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_NO_CONFIG: ${{ inputs.no-config }}
       run: |
@@ -135,6 +145,8 @@ runs:
         [ "${INPUT_STRICT}" = "true" ] && ARGS+=("--strict")
         [ -n "${INPUT_BASELINE}" ] && ARGS+=("--baseline" "${INPUT_BASELINE}")
         [ -n "${INPUT_MAX_DELTA}" ] && ARGS+=("--max-delta" "${INPUT_MAX_DELTA}")
+        [ -n "${INPUT_TRACE}" ] && ARGS+=("--trace" "${INPUT_TRACE}")
+        [ -n "${INPUT_MAX_INJECTED}" ] && ARGS+=("--max-injected" "${INPUT_MAX_INJECTED}")
         [ -n "${INPUT_CONFIG}" ] && ARGS+=("--config" "${INPUT_CONFIG}")
         [ "${INPUT_NO_CONFIG}" = "true" ] && ARGS+=("--no-config")
 
