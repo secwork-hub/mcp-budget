@@ -1,9 +1,10 @@
 use mcp_budget::{
-    apply_baseline_diff, compute_baseline_diff, default_config_json, discover_config,
-    evaluate_budget, format_github, format_html, format_json, format_markdown,
-    format_markdown_summary, format_text, format_text_summary, read_baseline, read_config,
-    resolve_config_baseline, scan_path, write_baseline, write_default_config, BudgetOverrides,
-    Preset, ProjectConfig, ScanOptions,
+    apply_baseline_diff, apply_session_trace, compute_baseline_diff, default_config_json,
+    discover_config, evaluate_budget, format_github, format_html_with_servers,
+    format_json_with_servers, format_markdown_summary_with_servers, format_markdown_with_servers,
+    format_text_summary_with_servers, format_text_with_servers, read_baseline, read_config,
+    read_session_trace, resolve_config_baseline, scan_path, write_baseline, write_default_config,
+    BudgetOverrides, Preset, ProjectConfig, ScanOptions,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ struct CliArgs {
     max_file: Option<usize>,
     tokens_per_mcp_server: Option<usize>,
     top: Option<usize>,
+    top_servers: Option<usize>,
     ignore_dirs: Vec<String>,
     include_nested_agents: bool,
     summary_only: bool,
@@ -50,6 +52,8 @@ struct CliArgs {
     write_baseline: Option<PathBuf>,
     baseline: Option<PathBuf>,
     max_delta: Option<usize>,
+    trace: Option<PathBuf>,
+    max_injected: Option<usize>,
     config: Option<PathBuf>,
     no_config: bool,
     init_config: Option<String>,
@@ -75,11 +79,14 @@ OPTIONS:\n\
     --max-file <N>              Enforce per-file token cap\n\
     --tokens-per-mcp-server <N> Default token estimate per MCP server (default: 800)\n\
     --top <N>                   Show top N items (default: 10)\n\
+    --top-servers <N>           Show top N MCP servers (default: --top)\n\
     --ignore <PATTERN>          Skip directory name or path substring (repeatable)\n\
     --include-nested-agents     Include AGENTS.md/CLAUDE.md/GEMINI.md inside skills/\n\
     --write-baseline <PATH>     Write deterministic baseline JSON snapshot\n\
     --baseline <PATH>           Compare current scan against baseline JSON snapshot\n\
     --max-delta <N>             Fail if total token delta vs baseline exceeds N\n\
+    --trace <PATH>              Compare static inventory against JSON/JSONL session trace\n\
+    --max-injected <N>          Fail if session-injected tokens exceed N\n\
     --summary-only              Show totals, top items, and check counts only (text/markdown)\n\
     --strict                    Treat warnings as errors (exit code 1)\n\
     -V, --version               Print version information\n\
@@ -107,6 +114,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut max_file: Option<usize> = None;
     let mut tokens_per_mcp_server: Option<usize> = None;
     let mut top: Option<usize> = None;
+    let mut top_servers: Option<usize> = None;
     let mut ignore_dirs = Vec::new();
     let mut include_nested_agents = false;
     let mut summary_only = false;
@@ -114,6 +122,8 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut write_baseline_path: Option<PathBuf> = None;
     let mut baseline_path: Option<PathBuf> = None;
     let mut max_delta: Option<usize> = None;
+    let mut trace_path: Option<PathBuf> = None;
+    let mut max_injected: Option<usize> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut no_config = false;
     let mut init_config: Option<String> = None;
@@ -165,6 +175,15 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
             "--max-delta" => {
                 max_delta = Some(parse_usize_arg("--max-delta", args.next())?);
             }
+            "--trace" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "missing value for --trace".to_string())?;
+                trace_path = Some(PathBuf::from(val));
+            }
+            "--max-injected" => {
+                max_injected = Some(parse_usize_arg("--max-injected", args.next())?);
+            }
             "--preset" => {
                 let val = args
                     .next()
@@ -198,6 +217,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
             "--top" => {
                 top = Some(parse_usize_arg("--top", args.next())?);
             }
+            "--top-servers" => {
+                top_servers = Some(parse_usize_arg("--top-servers", args.next())?);
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}'"));
             }
@@ -224,6 +246,7 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         max_file,
         tokens_per_mcp_server,
         top,
+        top_servers,
         ignore_dirs,
         include_nested_agents,
         summary_only,
@@ -231,6 +254,8 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         write_baseline: write_baseline_path,
         baseline: baseline_path,
         max_delta,
+        trace: trace_path,
+        max_injected,
         config: config_path,
         no_config,
         init_config,
@@ -329,9 +354,21 @@ fn main() -> ExitCode {
         })
     });
     let max_delta = cli.max_delta.or(cfg.max_delta);
+    let trace = cli.trace.or_else(|| {
+        cfg.trace.as_deref().map(|t| match &config_path {
+            Some(cp) => resolve_config_baseline(cp, t),
+            None => PathBuf::from(t),
+        })
+    });
+    let max_injected = cli.max_injected.or(cfg.max_injected);
+    let top_servers = cli.top_servers.unwrap_or(overrides.top);
 
     if max_delta.is_some() && baseline.is_none() {
         eprintln!("error: --max-delta requires --baseline <PATH>");
+        return ExitCode::from(2);
+    }
+    if max_injected.is_some() && trace.is_none() {
+        eprintln!("error: --max-injected requires --trace <PATH>");
         return ExitCode::from(2);
     }
 
@@ -357,6 +394,17 @@ fn main() -> ExitCode {
         apply_baseline_diff(&mut eval, diff, max_delta);
     }
 
+    if let Some(trace_path) = &trace {
+        let trace_report = match read_session_trace(trace_path, &scan) {
+            Ok(report) => report,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::from(2);
+            }
+        };
+        apply_session_trace(&mut eval, trace_report, max_injected);
+    }
+
     if let Some(write_path) = &cli.write_baseline {
         if let Err(err) = write_baseline(write_path, &eval) {
             eprintln!("error: {err}");
@@ -367,21 +415,21 @@ fn main() -> ExitCode {
     let output = match format {
         OutputFormat::Text => {
             if summary_only {
-                format_text_summary(&eval, strict, overrides.top)
+                format_text_summary_with_servers(&eval, strict, overrides.top, top_servers)
             } else {
-                format_text(&eval, strict, overrides.top)
+                format_text_with_servers(&eval, strict, overrides.top, top_servers)
             }
         }
-        OutputFormat::Json => format_json(&eval, strict, overrides.top),
+        OutputFormat::Json => format_json_with_servers(&eval, strict, overrides.top, top_servers),
         OutputFormat::Markdown => {
             if summary_only {
-                format_markdown_summary(&eval, strict, overrides.top)
+                format_markdown_summary_with_servers(&eval, strict, overrides.top, top_servers)
             } else {
-                format_markdown(&eval, strict, overrides.top)
+                format_markdown_with_servers(&eval, strict, overrides.top, top_servers)
             }
         }
         OutputFormat::Github => format_github(&eval, strict),
-        OutputFormat::Html => format_html(&eval, strict, overrides.top),
+        OutputFormat::Html => format_html_with_servers(&eval, strict, overrides.top, top_servers),
     };
     print!("{output}");
 

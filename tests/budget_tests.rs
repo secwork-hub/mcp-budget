@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.4.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.5.0");
 }
 
 #[test]
@@ -1061,4 +1061,284 @@ fn test_cli_init_config_stdout_and_file() {
     assert_eq!(file_run.status.code(), Some(0));
     let written = std::fs::read_to_string(&out_path).expect("config file written");
     mcp_budget::parse_config(&written).expect("written template must be valid config");
+}
+
+// ---- v0.5.0: Session trace comparison & per-server MCP breakdown tests ----
+
+fn run_cli(args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(bin_path())
+        .args(args)
+        .output()
+        .expect("run mcp-budget");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn test_classify_tool_server_prefixes() {
+    assert_eq!(mcp_budget::classify_tool_server("mcp__github__list_prs"), "github");
+    assert_eq!(mcp_budget::classify_tool_server("mcp_slack_post_message"), "slack");
+    assert_eq!(mcp_budget::classify_tool_server("notion__query_db"), "notion");
+    assert_eq!(mcp_budget::classify_tool_server("jira:search_issues"), "jira");
+    assert_eq!(mcp_budget::classify_tool_server("read_file"), "unscoped");
+}
+
+#[test]
+fn test_trace_jsonl_system_tools_and_blank_lines() {
+    let trace = r#"
+{"role": "system", "content": "You are a concise engineering assistant."}
+
+{"role": "developer", "content": "Follow repository security rules strictly."}
+{"tools": [{"name": "mcp__github__list_prs", "description": "List PRs"}, {"name": "mcp__github__list_prs", "description": "Duplicate def"}, {"name": "mcp_slack_send", "description": "Send message"}]}
+{"role": "user", "content": "Hello"}
+"#;
+    let scan = mcp_budget::ScanReport::default();
+    let report = mcp_budget::analyze_session_trace(trace, &scan).unwrap();
+    assert_eq!(report.entries_parsed, 4);
+    assert!(report.injected_system_tokens > 0);
+    assert!(report.injected_tools_tokens > 0);
+    assert_eq!(report.tool_definitions_count, 3);
+    assert_eq!(report.unique_tools, 2);
+    assert_eq!(
+        report.total_injected_tokens,
+        report.injected_system_tokens + report.injected_tools_tokens
+    );
+    assert_eq!(report.injection_ratio_pct, 0.0);
+    assert_eq!(report.trace_server_breakdown.len(), 2);
+    assert_eq!(report.trace_server_breakdown[0].server, "github");
+    assert_eq!(report.trace_server_breakdown[0].tool_count, 2);
+    assert_eq!(report.trace_server_breakdown[1].server, "slack");
+}
+
+#[test]
+fn test_trace_single_json_object_and_array() {
+    let scan = mcp_budget::ScanReport::default();
+    let obj_trace = r#"{
+        "system": "System instructions for this session.",
+        "mcp_servers": {
+            "linear": {
+                "tools": [{"name": "list_issues"}, {"name": "get_issue"}]
+            }
+        }
+    }"#;
+    let obj_report = mcp_budget::analyze_session_trace(obj_trace, &scan).unwrap();
+    assert_eq!(obj_report.entries_parsed, 1);
+    assert!(obj_report.injected_system_tokens > 0);
+    assert_eq!(obj_report.tool_definitions_count, 2);
+    assert_eq!(obj_report.unique_tools, 2);
+    assert_eq!(obj_report.trace_server_breakdown[0].server, "linear");
+
+    let arr_trace = r#"[
+        {"type": "system", "text": "Array system prompt."},
+        {"functions": [{"name": "alpha:run"}]}
+    ]"#;
+    let arr_report = mcp_budget::analyze_session_trace(arr_trace, &scan).unwrap();
+    assert_eq!(arr_report.entries_parsed, 2);
+    assert!(arr_report.injected_system_tokens > 0);
+    assert_eq!(arr_report.tool_definitions_count, 1);
+    assert_eq!(arr_report.trace_server_breakdown[0].server, "alpha");
+}
+
+#[test]
+fn test_trace_static_vs_injected_ratio_and_on_demand_skipped() {
+    let tmp = TempDir::new("v050_ratio");
+    tmp.write("AGENTS.md", "Always follow strict linting rules and test coverage.");
+    tmp.write("CLAUDE.md", "Never commit secrets or private keys to git history.");
+    tmp.write(
+        "skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Deploy services safely\n---\nDeploy body.",
+    );
+    let scan = scan_path(tmp.path(), &ScanOptions::default());
+    let trace = r#"{"role": "system", "content": "Loaded AGENTS.md instructions for this session."}"#;
+    let report = mcp_budget::analyze_session_trace(trace, &scan).unwrap();
+
+    assert!(report.inventory_tokens > 0);
+    assert!(report.injection_ratio_pct > 0.0);
+    assert_eq!(report.referenced_inventory_items, 1);
+    assert_eq!(report.on_demand_skipped_items, scan.items.len() - 1);
+}
+
+#[test]
+fn test_static_server_breakdown_sorted_and_files_count() {
+    let tmp = TempDir::new("v050_srv_breakdown");
+    tmp.write(
+        "mcp.json",
+        r#"{"mcpServers": {"small-srv": {"command": "s"}, "big-srv": {"command": "b"}}}"#,
+    );
+    tmp.write(
+        ".cursor/mcp.json",
+        r#"{"mcpServers": {"big-srv": {"command": "b2"}}}"#,
+    );
+    tmp.write(
+        "mcp/big-srv/tool_a.json",
+        r#"{"name": "tool_a", "description": "A very detailed schema description for tool A."}"#,
+    );
+    tmp.write(
+        "mcp/big-srv/tool_b.json",
+        r#"{"name": "tool_b", "description": "Another tool schema for tool B."}"#,
+    );
+    let report = scan_path(tmp.path(), &ScanOptions::default());
+    let eval = evaluate_budget(&report, Preset::Antigravity, &BudgetOverrides::default());
+
+    assert_eq!(eval.server_breakdown.len(), 2);
+    assert_eq!(eval.server_breakdown[0].server, "small-srv");
+    assert_eq!(eval.server_breakdown[0].tokens, 800);
+    assert_eq!(eval.server_breakdown[0].files, 1);
+    assert_eq!(eval.server_breakdown[1].server, "big-srv");
+    assert_eq!(eval.server_breakdown[1].files, 2);
+    assert_eq!(eval.server_breakdown[1].tool_count, 4);
+}
+
+#[test]
+fn test_cli_max_injected_pass_and_fail_exit_codes() {
+    let tmp = TempDir::new("v050_max_injected");
+    tmp.write("AGENTS.md", "Project instructions.");
+    tmp.write(
+        "session.jsonl",
+        r#"{"role": "system", "content": "This system message definitely uses several tokens for testing purposes."}
+{"tools": [{"name": "mcp__github__search", "description": "Search code in GitHub repositories"}]}"#,
+    );
+    let trace_path = tmp.path().join("session.jsonl");
+
+    let (code_pass, stdout_pass, stderr_pass) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--trace",
+        trace_path.to_str().unwrap(),
+        "--max-injected",
+        "10000",
+    ]);
+    assert_eq!(code_pass, 0, "stderr: {stderr_pass}");
+    assert!(stdout_pass.contains("[PASS] max-injected:"));
+
+    let (code_fail, stdout_fail, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--trace",
+        trace_path.to_str().unwrap(),
+        "--max-injected",
+        "5",
+        "--format",
+        "github",
+    ]);
+    assert_eq!(code_fail, 1);
+    assert!(stdout_fail.contains("::error title=mcp-budget%3Amax-injected::"));
+    assert!(stdout_fail.contains("exceeds max-injected budget"));
+}
+
+#[test]
+fn test_cli_max_injected_without_trace_errors() {
+    let tmp = TempDir::new("v050_max_inj_err");
+    tmp.write("AGENTS.md", "Rules.");
+    let (code, _, stderr) = run_cli(&[tmp.path().to_str().unwrap(), "--no-config", "--max-injected", "500"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--max-injected requires --trace"));
+}
+
+#[test]
+fn test_config_trace_and_max_injected_and_cli_override() {
+    let tmp = TempDir::new("v050_cfg_trace");
+    tmp.write("AGENTS.md", "Rules.");
+    tmp.write(
+        "traces/run.jsonl",
+        r#"{"role": "system", "content": "One two three four five six seven eight nine ten eleven twelve."}"#,
+    );
+    tmp.write(
+        ".mcp-budget.json",
+        r#"{
+  "trace": "traces/run.jsonl",
+  "max_injected": 2
+}"#,
+    );
+
+    let default_cfg = mcp_budget::default_config_json();
+    assert!(default_cfg.contains("\"trace\": null"));
+    assert!(default_cfg.contains("\"max_injected\": null"));
+
+    let (code_cfg_fail, out_cfg_fail, stderr_cfg) = run_cli(&[tmp.path().to_str().unwrap()]);
+    assert_eq!(code_cfg_fail, 1, "stderr: {stderr_cfg}");
+    assert!(out_cfg_fail.contains("[FAIL] max-injected:"));
+
+    let (code_override, out_override, stderr_ov) =
+        run_cli(&[tmp.path().to_str().unwrap(), "--max-injected", "500"]);
+    assert_eq!(code_override, 0, "stderr: {stderr_ov}");
+    assert!(out_override.contains("[PASS] max-injected:"));
+}
+
+#[test]
+fn test_format_trace_and_server_breakdown_all_formats() {
+    let tmp = TempDir::new("v050_formats");
+    tmp.write("AGENTS.md", "Rules file.");
+    tmp.write("mcp.json", r#"{"mcpServers": {"github": {"command": "gh"}}}"#);
+    let scan = scan_path(tmp.path(), &ScanOptions::default());
+    let mut eval = evaluate_budget(&scan, Preset::Antigravity, &BudgetOverrides::default());
+
+    let json_no_trace = format_json(&eval, false, 10);
+    let parsed_no_trace = parse_json(&json_no_trace).unwrap();
+    assert_eq!(parsed_no_trace.get("session_trace"), Some(&JsonValue::Null));
+    assert_eq!(
+        parsed_no_trace
+            .get("server_breakdown")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let trace = mcp_budget::analyze_session_trace(
+        r#"{"role": "system", "content": "AGENTS.md loaded"}
+{"tools": [{"name": "mcp__github__list_issues", "description": "List issues"}]}"#,
+        &scan,
+    )
+    .unwrap();
+    mcp_budget::apply_session_trace(&mut eval, trace, None);
+
+    let text = format_text(&eval, false, 10);
+    assert!(text.contains("MCP servers (static):"));
+    assert!(text.contains("Session trace:"));
+    assert!(text.contains("github"));
+
+    let json = format_json(&eval, false, 10);
+    let parsed = parse_json(&json).expect("format_json must be valid JSON");
+    assert!(parsed.get("session_trace").and_then(JsonValue::as_object).is_some());
+    assert!(parsed.get("server_breakdown").and_then(JsonValue::as_array).is_some());
+
+    let md = format_markdown(&eval, false, 10);
+    assert!(md.contains("### MCP Server Breakdown (Static)"));
+    assert!(md.contains("### Session Trace Comparison"));
+
+    let html = format_html(&eval, false, 10);
+    assert!(html.contains("<h2>MCP Server Breakdown (Static)</h2>"));
+    assert!(html.contains("<h2>Session Trace Comparison</h2>"));
+    assert!(html.contains("Injected vs Inventory"));
+
+    let gh = format_github(&eval, false);
+    assert!(gh.contains("::notice title=mcp-budget%3Asession-trace::"));
+}
+
+#[test]
+fn test_cli_top_servers_limits_output() {
+    let tmp = TempDir::new("v050_top_servers");
+    tmp.write(
+        "mcp.json",
+        r#"{"mcpServers": {"alpha": {"command": "a"}, "beta": {"command": "b"}, "gamma": {"command": "c"}}}"#,
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "json",
+        "--top-servers",
+        "1",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let servers = parsed
+        .get("server_breakdown")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    assert_eq!(servers.len(), 1);
 }

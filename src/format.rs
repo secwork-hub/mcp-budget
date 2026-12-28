@@ -3,6 +3,7 @@
 use crate::baseline::{format_delta, BaselineDiff, DiffItem};
 use crate::budget::{BudgetEvaluation, CheckStatus};
 use crate::json::escape_json_string;
+use crate::trace::ServerBreakdown;
 use std::fmt::Write;
 
 fn count_checks(eval: &BudgetEvaluation) -> (usize, usize, usize) {
@@ -42,17 +43,36 @@ fn collect_diff_rows(diff: &BaselineDiff, limit: usize) -> Vec<(&'static str, &D
 }
 
 pub fn format_text(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
-    format_text_inner(eval, strict, top, false)
+    format_text_inner(eval, strict, top, top, false)
+}
+
+pub fn format_text_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
+    format_text_inner(eval, strict, top, top_servers, false)
 }
 
 pub fn format_text_summary(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
-    format_text_inner(eval, strict, top, true)
+    format_text_inner(eval, strict, top, top, true)
+}
+
+pub fn format_text_summary_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
+    format_text_inner(eval, strict, top, top_servers, true)
 }
 
 fn format_text_inner(
     eval: &BudgetEvaluation,
     strict: bool,
     top: usize,
+    top_servers: usize,
     summary_only: bool,
 ) -> String {
     let mut out = String::new();
@@ -127,6 +147,48 @@ fn format_text_inner(
         }
     }
 
+    if !eval.server_breakdown.is_empty() && top_servers > 0 {
+        let _ = writeln!(out, "\nMCP servers (static):");
+        for srv in eval.server_breakdown.iter().take(top_servers) {
+            let _ = writeln!(
+                out,
+                "  {:<24} {:>6} tok  {} tool(s)  {} file(s)",
+                srv.server, srv.tokens, srv.tool_count, srv.files
+            );
+        }
+    }
+
+    if let Some(trace) = &eval.session_trace {
+        let _ = writeln!(out, "\nSession trace:");
+        let _ = writeln!(out, "  Entries parsed:    {}", trace.entries_parsed);
+        let _ = writeln!(out, "  Injected system:   {} tok", trace.injected_system_tokens);
+        let _ = writeln!(
+            out,
+            "  Injected tools:    {} tok ({} defs, {} unique)",
+            trace.injected_tools_tokens, trace.tool_definitions_count, trace.unique_tools
+        );
+        let _ = writeln!(
+            out,
+            "  Total injected:    {} / {} inventory ({:.1}%)",
+            trace.total_injected_tokens, trace.inventory_tokens, trace.injection_ratio_pct
+        );
+        let _ = writeln!(
+            out,
+            "  Inventory match:   {} referenced, {} on-demand/skipped",
+            trace.referenced_inventory_items, trace.on_demand_skipped_items
+        );
+        if !trace.trace_server_breakdown.is_empty() && top_servers > 0 {
+            let _ = writeln!(out, "  Trace MCP servers:");
+            for srv in trace.trace_server_breakdown.iter().take(top_servers) {
+                let _ = writeln!(
+                    out,
+                    "    {:<22} {:>6} tok  {} tool(s)",
+                    srv.server, srv.tokens, srv.tool_count
+                );
+            }
+        }
+    }
+
     if !eval.items.is_empty() && top > 0 {
         let _ = writeln!(out, "\nTop items:");
         for item in eval.items.iter().take(top) {
@@ -167,6 +229,15 @@ fn format_text_inner(
 }
 
 pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_json_with_servers(eval, strict, top, top)
+}
+
+pub fn format_json_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
     let mut out = String::new();
     out.push_str("{\n");
     let _ = writeln!(out, "  \"preset\": \"{}\",", eval.preset.as_str());
@@ -205,6 +276,15 @@ pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
         None => out.push_str("    \"total_utilization_pct\": null\n"),
     }
     out.push_str("  },\n");
+
+    write_json_server_breakdown(
+        &mut out,
+        "  ",
+        "server_breakdown",
+        &eval.server_breakdown,
+        top_servers,
+        true,
+    );
 
     out.push_str("  \"checks\": [\n");
     for (i, check) in eval.checks.iter().enumerate() {
@@ -279,6 +359,34 @@ pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
         }
     }
 
+    match &eval.session_trace {
+        Some(trace) => {
+            out.push_str("  \"session_trace\": {\n");
+            let _ = writeln!(out, "    \"entries_parsed\": {},", trace.entries_parsed);
+            let _ = writeln!(out, "    \"injected_system_tokens\": {},", trace.injected_system_tokens);
+            let _ = writeln!(out, "    \"injected_tools_tokens\": {},", trace.injected_tools_tokens);
+            let _ = writeln!(out, "    \"tool_definitions_count\": {},", trace.tool_definitions_count);
+            let _ = writeln!(out, "    \"unique_tools\": {},", trace.unique_tools);
+            let _ = writeln!(out, "    \"total_injected_tokens\": {},", trace.total_injected_tokens);
+            let _ = writeln!(out, "    \"inventory_tokens\": {},", trace.inventory_tokens);
+            let _ = writeln!(out, "    \"injection_ratio_pct\": {:.1},", trace.injection_ratio_pct);
+            let _ = writeln!(out, "    \"referenced_inventory_items\": {},", trace.referenced_inventory_items);
+            let _ = writeln!(out, "    \"on_demand_skipped_items\": {},", trace.on_demand_skipped_items);
+            write_json_server_breakdown(
+                &mut out,
+                "    ",
+                "trace_server_breakdown",
+                &trace.trace_server_breakdown,
+                top_servers,
+                false,
+            );
+            out.push_str("  },\n");
+        }
+        None => {
+            out.push_str("  \"session_trace\": null,\n");
+        }
+    }
+
     let shown: Vec<_> = eval.items.iter().take(top).collect();
     out.push_str("  \"items\": [\n");
     for (i, item) in shown.iter().enumerate() {
@@ -297,6 +405,39 @@ pub fn format_json(eval: &BudgetEvaluation, strict: bool, top: usize) -> String 
     out.push_str("  ]\n");
     out.push_str("}\n");
     out
+}
+
+fn write_json_server_breakdown(
+    out: &mut String,
+    indent: &str,
+    key: &str,
+    servers: &[ServerBreakdown],
+    limit: usize,
+    trailing_comma: bool,
+) {
+    let comma = if trailing_comma { "," } else { "" };
+    let shown: Vec<_> = if limit > 0 {
+        servers.iter().take(limit).collect()
+    } else {
+        Vec::new()
+    };
+    if shown.is_empty() {
+        let _ = writeln!(out, "{indent}\"{key}\": []{comma}");
+        return;
+    }
+    let _ = writeln!(out, "{indent}\"{key}\": [");
+    for (i, srv) in shown.iter().enumerate() {
+        let item_comma = if i + 1 == shown.len() { "" } else { "," };
+        let _ = writeln!(
+            out,
+            "{indent}  {{\"server\": \"{}\", \"tool_count\": {}, \"tokens\": {}, \"files\": {}}}{item_comma}",
+            escape_json_string(&srv.server),
+            srv.tool_count,
+            srv.tokens,
+            srv.files
+        );
+    }
+    let _ = writeln!(out, "{indent}]{comma}");
 }
 
 fn write_json_diff_items(out: &mut String, key: &str, items: &[DiffItem], trailing_comma: bool) {
@@ -340,17 +481,36 @@ fn write_json_string_array(out: &mut String, key: &str, values: &[String], trail
 }
 
 pub fn format_markdown(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
-    format_markdown_inner(eval, strict, top, false)
+    format_markdown_inner(eval, strict, top, top, false)
+}
+
+pub fn format_markdown_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
+    format_markdown_inner(eval, strict, top, top_servers, false)
 }
 
 pub fn format_markdown_summary(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
-    format_markdown_inner(eval, strict, top, true)
+    format_markdown_inner(eval, strict, top, top, true)
+}
+
+pub fn format_markdown_summary_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
+    format_markdown_inner(eval, strict, top, top_servers, true)
 }
 
 fn format_markdown_inner(
     eval: &BudgetEvaluation,
     strict: bool,
     top: usize,
+    top_servers: usize,
     summary_only: bool,
 ) -> String {
     let mut out = String::new();
@@ -412,6 +572,54 @@ fn format_markdown_inner(
         }
     }
 
+    if !eval.server_breakdown.is_empty() && top_servers > 0 {
+        out.push_str("\n### MCP Server Breakdown (Static)\n\n");
+        out.push_str("| Server | Tools | Files | Tokens |\n");
+        out.push_str("| --- | ---: | ---: | ---: |\n");
+        for srv in eval.server_breakdown.iter().take(top_servers) {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} |",
+                srv.server, srv.tool_count, srv.files, srv.tokens
+            );
+        }
+    }
+
+    if let Some(trace) = &eval.session_trace {
+        out.push_str("\n### Session Trace Comparison\n\n");
+        out.push_str("| Metric | Value |\n");
+        out.push_str("| --- | ---: |\n");
+        let _ = writeln!(out, "| Entries parsed | {} |", trace.entries_parsed);
+        let _ = writeln!(out, "| Injected system tokens | {} |", trace.injected_system_tokens);
+        let _ = writeln!(out, "| Injected tools tokens | {} |", trace.injected_tools_tokens);
+        let _ = writeln!(
+            out,
+            "| Tool definitions (unique) | {} ({}) |",
+            trace.tool_definitions_count, trace.unique_tools
+        );
+        let _ = writeln!(
+            out,
+            "| **Total injected / inventory** | **{} / {} ({:.1}%)** |",
+            trace.total_injected_tokens, trace.inventory_tokens, trace.injection_ratio_pct
+        );
+        let _ = writeln!(
+            out,
+            "| Referenced vs on-demand/skipped | {} / {} |",
+            trace.referenced_inventory_items, trace.on_demand_skipped_items
+        );
+        if !trace.trace_server_breakdown.is_empty() && top_servers > 0 {
+            out.push_str("\n| Trace Server | Tools | Tokens |\n");
+            out.push_str("| --- | ---: | ---: |\n");
+            for srv in trace.trace_server_breakdown.iter().take(top_servers) {
+                let _ = writeln!(
+                    out,
+                    "| `{}` | {} | {} |",
+                    srv.server, srv.tool_count, srv.tokens
+                );
+            }
+        }
+    }
+
     if !eval.items.is_empty() && top > 0 {
         out.push_str("\n### Top Context Consumers\n\n");
         out.push_str("| Category | Path | Name | Tokens | Body Tokens |\n");
@@ -459,6 +667,7 @@ fn format_markdown_inner(
 pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
     let mut out = String::new();
     let mut emitted_total_delta = false;
+    let mut emitted_max_injected = false;
     for check in &eval.checks {
         let level = match check.status {
             CheckStatus::Pass => "notice",
@@ -480,9 +689,16 @@ pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
                     emitted_total_delta = true;
                     format!("{} (delta={})", check.message, format_delta(diff.total_delta))
                 }
+                "max-injected" => {
+                    emitted_max_injected = true;
+                    check.message.clone()
+                }
                 _ => check.message.clone(),
             }
         } else {
+            if check.name == "max-injected" {
+                emitted_max_injected = true;
+            }
             check.message.clone()
         };
         let msg = escape_github_data(&message);
@@ -509,10 +725,35 @@ pub fn format_github(eval: &BudgetEvaluation, strict: bool) -> String {
             let _ = writeln!(out, "::notice title={title}::{msg}");
         }
     }
+    if let Some(trace) = &eval.session_trace {
+        if !emitted_max_injected {
+            let title = escape_github_property("mcp-budget:session-trace");
+            let msg = escape_github_data(&format!(
+                "injected={}/{} ({:.1}%), system={}, tools={} ({} unique), skipped={}",
+                trace.total_injected_tokens,
+                trace.inventory_tokens,
+                trace.injection_ratio_pct,
+                trace.injected_system_tokens,
+                trace.injected_tools_tokens,
+                trace.unique_tools,
+                trace.on_demand_skipped_items
+            ));
+            let _ = writeln!(out, "::notice title={title}::{msg}");
+        }
+    }
     out
 }
 
 pub fn format_html(eval: &BudgetEvaluation, strict: bool, top: usize) -> String {
+    format_html_with_servers(eval, strict, top, top)
+}
+
+pub fn format_html_with_servers(
+    eval: &BudgetEvaluation,
+    strict: bool,
+    top: usize,
+    top_servers: usize,
+) -> String {
     let verdict = eval.overall_status(strict).to_ascii_uppercase();
     let badge_class = match verdict.as_str() {
         "PASS" => "badge-pass",
@@ -648,6 +889,56 @@ footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
                     item.baseline_tokens,
                     item.current_tokens,
                     format_delta(item.delta)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+    }
+
+    if !eval.server_breakdown.is_empty() && top_servers > 0 {
+        out.push_str("<h2>MCP Server Breakdown (Static)</h2>\n");
+        out.push_str("<table><thead><tr><th>Server</th><th class=\"num\">Tools</th><th class=\"num\">Files</th><th class=\"num\">Tokens</th></tr></thead><tbody>\n");
+        for srv in eval.server_breakdown.iter().take(top_servers) {
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                escape_html(&srv.server),
+                srv.tool_count,
+                srv.files,
+                srv.tokens
+            );
+        }
+        out.push_str("</tbody></table>\n");
+    }
+
+    if let Some(trace) = &eval.session_trace {
+        out.push_str("<h2>Session Trace Comparison</h2>\n");
+        let sub = format!(
+            "system: {} tok &middot; tools: {} tok ({} defs, {} unique) &middot; {} referenced / {} on-demand skipped",
+            trace.injected_system_tokens,
+            trace.injected_tools_tokens,
+            trace.tool_definitions_count,
+            trace.unique_tools,
+            trace.referenced_inventory_items,
+            trace.on_demand_skipped_items
+        );
+        write_html_budget_card(
+            &mut out,
+            "Injected vs Inventory",
+            trace.total_injected_tokens,
+            Some(trace.inventory_tokens),
+            Some(trace.injection_ratio_pct),
+            &sub,
+        );
+        if !trace.trace_server_breakdown.is_empty() && top_servers > 0 {
+            out.push_str("<table><thead><tr><th>Trace Server</th><th class=\"num\">Tools</th><th class=\"num\">Tokens</th></tr></thead><tbody>\n");
+            for srv in trace.trace_server_breakdown.iter().take(top_servers) {
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+                    escape_html(&srv.server),
+                    srv.tool_count,
+                    srv.tokens
                 );
             }
             out.push_str("</tbody></table>\n");

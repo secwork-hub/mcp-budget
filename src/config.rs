@@ -23,6 +23,8 @@ pub struct ProjectConfig {
     pub strict: Option<bool>,
     pub baseline: Option<String>,
     pub max_delta: Option<usize>,
+    pub trace: Option<String>,
+    pub max_injected: Option<usize>,
 }
 
 fn opt_usize(key: &str, val: &JsonValue) -> Result<Option<usize>, String> {
@@ -102,6 +104,8 @@ pub fn parse_config(content: &str) -> Result<ProjectConfig, String> {
             "strict" => cfg.strict = opt_bool("strict", val)?,
             "baseline" => cfg.baseline = opt_string("baseline", val)?,
             "max_delta" => cfg.max_delta = opt_usize("max_delta", val)?,
+            "trace" => cfg.trace = opt_string("trace", val)?,
+            "max_injected" => cfg.max_injected = opt_usize("max_injected", val)?,
             other => return Err(format!("unknown config key '{other}'")),
         }
     }
@@ -156,7 +160,9 @@ pub fn default_config_json() -> String {
   "summary_only": false,
   "strict": false,
   "baseline": null,
-  "max_delta": null
+  "max_delta": null,
+  "trace": null,
+  "max_injected": null
 }
 "#
     .to_string()

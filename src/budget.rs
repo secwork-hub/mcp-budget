@@ -2,6 +2,7 @@
 
 use crate::baseline::BaselineDiff;
 use crate::scanner::{Category, FindingItem, ScanReport, SecretFinding};
+use crate::trace::{compute_static_server_breakdown, ServerBreakdown, SessionTraceReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -103,6 +104,7 @@ pub struct BudgetEvaluation {
     pub other_utilization_pct: f64,
     pub total_utilization_pct: Option<f64>,
     pub mcp_server_count: usize,
+    pub server_breakdown: Vec<ServerBreakdown>,
     pub checks: Vec<CheckResult>,
     pub items: Vec<FindingItem>,
     pub duplicate_skills: Vec<String>,
@@ -110,6 +112,7 @@ pub struct BudgetEvaluation {
     pub missing_skill_frontmatter: Vec<String>,
     pub secret_findings: Vec<SecretFinding>,
     pub baseline_diff: Option<BaselineDiff>,
+    pub session_trace: Option<SessionTraceReport>,
 }
 
 impl BudgetEvaluation {
@@ -233,6 +236,7 @@ pub fn evaluate_budget(
 
     let mut items = scan.items.clone();
     items.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.path.cmp(&b.path)));
+    let server_breakdown = compute_static_server_breakdown(&scan.items);
 
     BudgetEvaluation {
         preset,
@@ -249,6 +253,7 @@ pub fn evaluate_budget(
         other_utilization_pct,
         total_utilization_pct,
         mcp_server_count: scan.mcp_server_count,
+        server_breakdown,
         checks,
         items,
         duplicate_skills: scan.duplicate_skills.clone(),
@@ -256,6 +261,7 @@ pub fn evaluate_budget(
         missing_skill_frontmatter: scan.missing_skill_frontmatter.clone(),
         secret_findings: scan.secret_findings.clone(),
         baseline_diff: None,
+        session_trace: None,
     }
 }
 
