@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 1.0.0");
+    assert_eq!(stdout.trim(), "mcp-budget 1.1.0");
 }
 
 #[test]

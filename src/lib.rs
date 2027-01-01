@@ -23,7 +23,7 @@ pub use config::{
     write_default_config, ProjectConfig, CONFIG_FILENAME,
 };
 pub use format::{
-    format_github, format_gitlab_codequality, format_html, format_html_with_servers, format_json, format_json_with_servers,
+    format_github, format_diagnostics, format_gitlab_codequality, format_html, format_html_with_servers, format_json, format_json_with_servers,
     format_markdown, format_markdown_summary, format_markdown_summary_with_servers,
     format_markdown_with_servers, format_sarif, format_text, format_text_summary,
     format_text_summary_with_servers, format_text_with_servers,

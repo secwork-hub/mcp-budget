@@ -1,7 +1,7 @@
 use mcp_budget::{
     apply_baseline_diff, apply_cost_estimate, apply_session_trace, compute_baseline_diff,
     default_config_json,
-    discover_config, evaluate_budget, format_github, format_gitlab_codequality,
+    discover_config, evaluate_budget, format_diagnostics, format_github, format_gitlab_codequality,
     format_html_with_servers,
     format_json_with_servers, format_markdown_summary_with_servers, format_markdown_with_servers, format_sarif,
     format_text_summary_with_servers, format_text_with_servers, read_baseline, read_config,
@@ -21,6 +21,7 @@ enum OutputFormat {
     Html,
     Sarif,
     GitlabCq,
+    Diagnostics,
 }
 
 impl OutputFormat {
@@ -33,8 +34,9 @@ impl OutputFormat {
             "html" => Ok(OutputFormat::Html),
             "sarif" => Ok(OutputFormat::Sarif),
             "gitlab-cq" | "gitlab" | "codequality" => Ok(OutputFormat::GitlabCq),
+            "diagnostics" | "ide" => Ok(OutputFormat::Diagnostics),
             other => Err(format!(
-                "unknown format '{other}' (expected text, json, markdown, github, html, sarif, or gitlab-cq)"
+                "unknown format '{other}' (expected text, json, markdown, github, html, sarif, gitlab-cq, or diagnostics)"
             )),
         }
     }
@@ -81,7 +83,7 @@ OPTIONS:\n\
     --no-config                 Disable auto-discovery of .mcp-budget.json\n\
     --init-config <PATH|->      Write default .mcp-budget.json template (or stdout for -)\n\
     --preset <NAME>             antigravity | claude-code | cursor (default: antigravity)\n\
-    --format <FMT>              text | json | markdown | github | html | sarif | gitlab-cq (default: text)\n\
+    --format <FMT>              text | json | markdown | github | html | sarif | gitlab-cq | diagnostics (default: text)\n\
     --max-rules <N>             Override rules token budget\n\
     --max-other <N>             Override skills + MCP token budget\n\
     --max-total <N>             Enforce combined total token budget\n\
@@ -484,6 +486,7 @@ fn main() -> ExitCode {
         OutputFormat::Sarif => format_sarif(&eval, strict),
         OutputFormat::GitlabCq => format_gitlab_codequality(&eval, strict),
         OutputFormat::Html => format_html_with_servers(&eval, strict, overrides.top, top_servers),
+        OutputFormat::Diagnostics => format_diagnostics(&eval, strict),
     };
     print!("{output}");
 
