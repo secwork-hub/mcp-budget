@@ -294,3 +294,8 @@ mcp-budget:
 ```
 
 Emits deterministic Code Climate JSON (`blocker` for secret prefixes, `critical`/`major` for budget & duplicate-rule issues) with 16-hex FNV-1a fingerprints. Also supports `cost_per_1m_usd`, `turns_per_day`, and `devs` in `.mcp-budget.json`.
+
+
+## Stability (v1.0.0)
+
+See [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Zero external crates, `63/63` tests passing.
