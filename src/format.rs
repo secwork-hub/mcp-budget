@@ -1230,7 +1230,14 @@ fn sarif_rule_meta(rule_id: &str) -> (&'static str, &'static str) {
 /// Format evaluation findings as SARIF 2.1.0 for GitHub Code Scanning / Security tab.
 /// Pass checks emit no results; secret values are never emitted.
 pub fn format_sarif(eval: &BudgetEvaluation, strict: bool) -> String {
-    let mut results: Vec<(String, &'static str, String, Option<String>, Vec<String>)> = Vec::new();
+    struct SarifResult {
+        rule_id: String,
+        level: &'static str,
+        message: String,
+        primary: Option<String>,
+        related: Vec<String>,
+    }
+    let mut results: Vec<SarifResult> = Vec::new();
     let mut seen_rules: Vec<String> = Vec::new();
     let mut push_rule = |id: &str| {
         if !seen_rules.iter().any(|r| r == id) {
@@ -1267,25 +1274,25 @@ pub fn format_sarif(eval: &BudgetEvaluation, strict: bool) -> String {
                     blk.files.len(),
                     blk.preview
                 );
-                results.push((
-                    "duplicate-rule-blocks".to_string(),
+                results.push(SarifResult {
+                    rule_id: "duplicate-rule-blocks".to_string(),
                     level,
-                    msg,
+                    message: msg,
                     primary,
                     related,
-                ));
+                });
             }
             continue;
         }
 
         push_rule(&check.name);
-        results.push((
-            check.name.clone(),
+        results.push(SarifResult {
+            rule_id: check.name.clone(),
             level,
-            check.message.clone(),
-            check.file.clone(),
-            Vec::new(),
-        ));
+            message: check.message.clone(),
+            primary: check.file.clone(),
+            related: Vec::new(),
+        });
     }
 
     let mut out = String::new();
@@ -1326,7 +1333,7 @@ pub fn format_sarif(eval: &BudgetEvaluation, strict: bool) -> String {
     out.push_str("      \"results\": [");
     if !results.is_empty() {
         out.push('\n');
-        for (idx, (rule_id, level, msg, primary, related)) in results.iter().enumerate() {
+        for (idx, SarifResult { rule_id, level, message: msg, primary, related }) in results.iter().enumerate() {
             let comma = if idx + 1 < results.len() { "," } else { "" };
             out.push_str("        {\n");
             let _ = writeln!(out, "          \"ruleId\": \"{}\",", escape_json_string(rule_id));
