@@ -223,6 +223,22 @@ fn format_text_inner(
         }
     }
 
+    if let Some(cost) = &eval.cost_estimate {
+        let _ = writeln!(
+            out,
+            "\nEstimated Context Burn (USD @ ${:.2}/1M tok, {} turns/day x {}d, {} dev(s)):",
+            cost.cost_per_1m_usd, cost.turns_per_day, cost.workdays_per_month, cost.devs
+        );
+        let _ = writeln!(out, "  Per turn:        ${:.4}", cost.per_turn_usd);
+        let _ = writeln!(out, "  Per dev / month: ${:.2}", cost.per_dev_month_usd);
+        let _ = writeln!(out, "  Team / month:    ${:.2}", cost.team_month_usd);
+        let _ = writeln!(
+            out,
+            "  Reclaimable:     ${:.2}/dev/mo (${:.2}/team/mo)",
+            cost.reclaimable_dev_month_usd, cost.reclaimable_team_month_usd
+        );
+    }
+
     if summary_only {
         let (pass, warn, fail) = count_checks(eval);
         let _ = writeln!(
@@ -391,6 +407,25 @@ pub fn format_json_with_servers(
         &eval.missing_skill_frontmatter,
         true,
     );
+
+    match &eval.cost_estimate {
+        Some(cost) => {
+            out.push_str("  \"cost_estimate\": {\n");
+            let _ = writeln!(out, "    \"cost_per_1m_usd\": {:.4},", cost.cost_per_1m_usd);
+            let _ = writeln!(out, "    \"turns_per_day\": {},", cost.turns_per_day);
+            let _ = writeln!(out, "    \"workdays_per_month\": {},", cost.workdays_per_month);
+            let _ = writeln!(out, "    \"devs\": {},", cost.devs);
+            let _ = writeln!(out, "    \"per_turn_usd\": {:.4},", cost.per_turn_usd);
+            let _ = writeln!(out, "    \"per_dev_month_usd\": {:.2},", cost.per_dev_month_usd);
+            let _ = writeln!(out, "    \"team_month_usd\": {:.2},", cost.team_month_usd);
+            let _ = writeln!(out, "    \"reclaimable_dev_month_usd\": {:.2},", cost.reclaimable_dev_month_usd);
+            let _ = writeln!(out, "    \"reclaimable_team_month_usd\": {:.2}", cost.reclaimable_team_month_usd);
+            out.push_str("  },\n");
+        }
+        None => {
+            out.push_str("  \"cost_estimate\": null,\n");
+        }
+    }
 
     match &eval.baseline_diff {
         Some(diff) => {
@@ -715,6 +750,19 @@ fn format_markdown_inner(
                 preview_esc
             );
         }
+    }
+
+    if let Some(cost) = &eval.cost_estimate {
+        out.push_str("\n### Estimated Context Burn (USD)\n\n");
+        out.push_str("| Metric | Value |\n");
+        out.push_str("| --- | ---: |\n");
+        let _ = writeln!(out, "| Rate (per 1M tokens) | ${:.2} |", cost.cost_per_1m_usd);
+        let _ = writeln!(out, "| Workload | {} turns/day x {} days x {} dev(s) |", cost.turns_per_day, cost.workdays_per_month, cost.devs);
+        let _ = writeln!(out, "| Per turn | ${:.4} |", cost.per_turn_usd);
+        let _ = writeln!(out, "| Per dev / month | ${:.2} |", cost.per_dev_month_usd);
+        let _ = writeln!(out, "| Team / month | ${:.2} |", cost.team_month_usd);
+        let _ = writeln!(out, "| Reclaimable / dev / month | ${:.2} |", cost.reclaimable_dev_month_usd);
+        let _ = writeln!(out, "| Reclaimable / team / month | ${:.2} |", cost.reclaimable_team_month_usd);
     }
 
     if summary_only {
@@ -1060,6 +1108,19 @@ footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
                 escape_html(&blk.preview)
             );
         }
+        out.push_str("</tbody></table>\n");
+    }
+
+    if let Some(cost) = &eval.cost_estimate {
+        out.push_str("<h2>Estimated Context Burn (USD)</h2>\n");
+        out.push_str("<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>\n");
+        let _ = writeln!(out, "<tr><td>Rate (per 1M tokens)</td><td>${:.2}</td></tr>", cost.cost_per_1m_usd);
+        let _ = writeln!(out, "<tr><td>Workload</td><td>{} turns/day &times; {} days &times; {} dev(s)</td></tr>", cost.turns_per_day, cost.workdays_per_month, cost.devs);
+        let _ = writeln!(out, "<tr><td>Per turn</td><td>${:.4}</td></tr>", cost.per_turn_usd);
+        let _ = writeln!(out, "<tr><td>Per dev / month</td><td>${:.2}</td></tr>", cost.per_dev_month_usd);
+        let _ = writeln!(out, "<tr><td>Team / month</td><td>${:.2}</td></tr>", cost.team_month_usd);
+        let _ = writeln!(out, "<tr><td>Reclaimable / dev / month</td><td>${:.2}</td></tr>", cost.reclaimable_dev_month_usd);
+        let _ = writeln!(out, "<tr><td>Reclaimable / team / month</td><td>${:.2}</td></tr>", cost.reclaimable_team_month_usd);
         out.push_str("</tbody></table>\n");
     }
 

@@ -15,7 +15,8 @@ pub use baseline::{
     DiffItem, BASELINE_VERSION,
 };
 pub use budget::{
-    evaluate_budget, BudgetEvaluation, BudgetOverrides, CheckResult, CheckStatus, Preset,
+    apply_cost_estimate, compute_cost_estimate, evaluate_budget, BudgetEvaluation,
+    BudgetOverrides, CheckResult, CheckStatus, CostConfig, CostEstimate, Preset,
 };
 pub use config::{
     default_config_json, discover_config, parse_config, read_config, resolve_config_baseline,

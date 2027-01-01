@@ -85,10 +85,22 @@ inputs:
     description: "Optional file path to write SARIF output when format is sarif"
     required: false
     default: ""
-  version:
-    description: "Release tag to download (e.g. v0.7.0)"
+  cost-per-1m:
+    description: "Optional USD price per 1M input tokens for monthly burn estimate"
     required: false
-    default: "v0.7.0"
+    default: ""
+  turns-per-day:
+    description: "Optional turns per dev per workday for cost estimate (default 50)"
+    required: false
+    default: ""
+  devs:
+    description: "Optional team size for cost estimate (default 1)"
+    required: false
+    default: ""
+  version:
+    description: "Release tag to download (e.g. v0.8.0)"
+    required: false
+    default: "v0.8.0"
 
 runs:
   using: "composite"
@@ -132,6 +144,9 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_NO_CONFIG: ${{ inputs.no-config }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_COST_PER_1M: ${{ inputs.cost-per-1m }}
+        INPUT_TURNS_PER_DAY: ${{ inputs.turns-per-day }}
+        INPUT_DEVS: ${{ inputs.devs }}
       run: |
         set -euo pipefail
         ARGS=("${INPUT_PATH}" "--preset" "${INPUT_PRESET}" "--format" "${INPUT_FORMAT}" "--tokens-per-mcp-server" "${INPUT_TOKENS_PER_MCP}" "--top" "${INPUT_TOP}")
@@ -154,6 +169,9 @@ runs:
         [ -n "${INPUT_MAX_INJECTED}" ] && ARGS+=("--max-injected" "${INPUT_MAX_INJECTED}")
         [ -n "${INPUT_CONFIG}" ] && ARGS+=("--config" "${INPUT_CONFIG}")
         [ "${INPUT_NO_CONFIG}" = "true" ] && ARGS+=("--no-config")
+        [ -n "${INPUT_COST_PER_1M}" ] && ARGS+=("--cost-per-1m" "${INPUT_COST_PER_1M}")
+        [ -n "${INPUT_TURNS_PER_DAY}" ] && ARGS+=("--turns-per-day" "${INPUT_TURNS_PER_DAY}")
+        [ -n "${INPUT_DEVS}" ] && ARGS+=("--devs" "${INPUT_DEVS}")
 
         if [ "${INPUT_FORMAT}" = "markdown" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           set +e

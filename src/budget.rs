@@ -115,6 +115,7 @@ pub struct BudgetEvaluation {
     pub secret_findings: Vec<SecretFinding>,
     pub baseline_diff: Option<BaselineDiff>,
     pub session_trace: Option<SessionTraceReport>,
+    pub cost_estimate: Option<CostEstimate>,
 }
 
 impl BudgetEvaluation {
@@ -279,6 +280,7 @@ pub fn evaluate_budget(
         secret_findings: scan.secret_findings.clone(),
         baseline_diff: None,
         session_trace: None,
+        cost_estimate: None,
     }
 }
 
@@ -318,4 +320,62 @@ fn budget_check(name: &str, used: usize, limit: usize) -> CheckResult {
         message,
         file: None,
     }
+}
+
+
+/// Configuration for USD context-burn and reclaimable-savings estimation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostConfig {
+    pub cost_per_1m_usd: f64,
+    pub turns_per_day: usize,
+    pub workdays_per_month: usize,
+    pub devs: usize,
+}
+
+/// Estimated recurring USD cost of always-on context and duplicate-rule savings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostEstimate {
+    pub cost_per_1m_usd: f64,
+    pub turns_per_day: usize,
+    pub workdays_per_month: usize,
+    pub devs: usize,
+    pub per_turn_usd: f64,
+    pub per_dev_month_usd: f64,
+    pub team_month_usd: f64,
+    pub reclaimable_dev_month_usd: f64,
+    pub reclaimable_team_month_usd: f64,
+}
+
+pub fn compute_cost_estimate(
+    total_tokens: usize,
+    reclaimable_tokens: usize,
+    cfg: &CostConfig,
+) -> CostEstimate {
+    let devs = cfg.devs.max(1);
+    let per_turn_usd = (total_tokens as f64 / 1_000_000.0) * cfg.cost_per_1m_usd;
+    let monthly_turns = (cfg.turns_per_day * cfg.workdays_per_month) as f64;
+    let per_dev_month_usd = per_turn_usd * monthly_turns;
+    let team_month_usd = per_dev_month_usd * (devs as f64);
+    let reclaimable_per_turn = (reclaimable_tokens as f64 / 1_000_000.0) * cfg.cost_per_1m_usd;
+    let reclaimable_dev_month_usd = reclaimable_per_turn * monthly_turns;
+    let reclaimable_team_month_usd = reclaimable_dev_month_usd * (devs as f64);
+    CostEstimate {
+        cost_per_1m_usd: cfg.cost_per_1m_usd,
+        turns_per_day: cfg.turns_per_day,
+        workdays_per_month: cfg.workdays_per_month,
+        devs,
+        per_turn_usd,
+        per_dev_month_usd,
+        team_month_usd,
+        reclaimable_dev_month_usd,
+        reclaimable_team_month_usd,
+    }
+}
+
+pub fn apply_cost_estimate(eval: &mut BudgetEvaluation, cfg: &CostConfig) {
+    eval.cost_estimate = Some(compute_cost_estimate(
+        eval.total_tokens,
+        eval.reclaimable_tokens,
+        cfg,
+    ));
 }

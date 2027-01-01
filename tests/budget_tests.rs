@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.7.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.8.0");
 }
 
 #[test]
@@ -1567,4 +1567,70 @@ fn sarif_clean_repo_emits_empty_results() {
         .and_then(JsonValue::as_array)
         .unwrap();
     assert!(results.is_empty());
+}
+
+
+#[test]
+fn cost_estimate_in_json_and_reclaimable_math() {
+    let tmp = TempDir::new("cost_est_json");
+    let para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{para}\n"));
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--cost-per-1m",
+        "3.0",
+        "--turns-per-day",
+        "50",
+        "--devs",
+        "5",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let ce = parsed.get("cost_estimate").unwrap();
+    assert_eq!(ce.get("devs").and_then(JsonValue::as_f64), Some(5.0));
+    assert!(ce.get("team_month_usd").and_then(JsonValue::as_f64).unwrap() > 0.0);
+    assert!(ce.get("reclaimable_team_month_usd").and_then(JsonValue::as_f64).unwrap() > 0.0);
+}
+
+#[test]
+fn cost_estimate_renders_in_markdown_and_html() {
+    let tmp = TempDir::new("cost_est_fmt");
+    tmp.write("AGENTS.md", "# Agents\n\nAlways keep context lean and deterministic.\n");
+    let (c_md, md, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--cost-per-1m",
+        "3.0",
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(c_md, 0);
+    assert!(md.contains("### Estimated Context Burn (USD)"));
+    let (c_html, html, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--cost-per-1m",
+        "3.0",
+        "--format",
+        "html",
+    ]);
+    assert_eq!(c_html, 0);
+    assert!(html.contains("<h2>Estimated Context Burn (USD)</h2>"));
+}
+
+#[test]
+fn cost_estimate_rejects_negative_rate() {
+    let tmp = TempDir::new("cost_est_neg");
+    tmp.write("AGENTS.md", "# Agents\n");
+    let (code, _, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--cost-per-1m",
+        "-1",
+    ]);
+    assert_eq!(code, 2);
 }
