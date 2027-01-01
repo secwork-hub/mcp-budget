@@ -1537,3 +1537,119 @@ pub fn format_gitlab_codequality(eval: &BudgetEvaluation, strict: bool) -> Strin
     out.push_str("]\n");
     out
 }
+
+struct IdeDiagnostic {
+    file: String,
+    severity: &'static str,
+    code: String,
+    message: String,
+    reclaimable_tokens: usize,
+    related_files: Vec<String>,
+}
+
+/// Format evaluation findings as IDE-friendly JSON diagnostics (`mcp-budget.diagnostics.v1`).
+pub fn format_diagnostics(eval: &BudgetEvaluation, strict: bool) -> String {
+    let (_, warn_count, fail_count) = count_checks(eval);
+    let overall_status = if fail_count > 0 || (strict && warn_count > 0) {
+        "fail"
+    } else if warn_count > 0 {
+        "warn"
+    } else {
+        "pass"
+    };
+
+    let mut diags: Vec<IdeDiagnostic> = Vec::new();
+    for check in &eval.checks {
+        let severity = match check.status {
+            CheckStatus::Pass => continue,
+            CheckStatus::Fail => "error",
+            CheckStatus::Warn => {
+                if strict {
+                    "error"
+                } else {
+                    "warning"
+                }
+            }
+        };
+
+        if check.name == "duplicate-rule-blocks" && !eval.duplicate_rule_blocks.is_empty() {
+            for blk in &eval.duplicate_rule_blocks {
+                for file in &blk.files {
+                    let related_files: Vec<String> = blk
+                        .files
+                        .iter()
+                        .filter(|f| *f != file)
+                        .cloned()
+                        .collect();
+                    diags.push(IdeDiagnostic {
+                        file: file.clone(),
+                        severity,
+                        code: "duplicate-rule-blocks".to_string(),
+                        message: format!(
+                            "Duplicate rule block (~{} wasted tokens): {}",
+                            blk.wasted_tokens, blk.preview
+                        ),
+                        reclaimable_tokens: blk.wasted_tokens,
+                        related_files,
+                    });
+                }
+            }
+            continue;
+        }
+
+        diags.push(IdeDiagnostic {
+            file: check.file.clone().unwrap_or_else(|| ".".to_string()),
+            severity,
+            code: check.name.clone(),
+            message: check.message.clone(),
+            reclaimable_tokens: 0,
+            related_files: Vec::new(),
+        });
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "  \"schema\": \"mcp-budget.diagnostics.v1\",");
+    let _ = writeln!(
+        out,
+        "  \"version\": \"{}\",",
+        escape_json_string(env!("CARGO_PKG_VERSION"))
+    );
+    let _ = writeln!(
+        out,
+        "  \"preset\": \"{}\",",
+        escape_json_string(eval.preset.as_str())
+    );
+    let _ = writeln!(out, "  \"status\": \"{overall_status}\",");
+    let _ = writeln!(out, "  \"total_tokens\": {},", eval.total_tokens);
+    let _ = writeln!(
+        out,
+        "  \"reclaimable_tokens\": {},",
+        eval.reclaimable_tokens
+    );
+    if diags.is_empty() {
+        out.push_str("  \"diagnostics\": []\n}\n");
+        return out;
+    }
+    out.push_str("  \"diagnostics\": [\n");
+    for (idx, d) in diags.iter().enumerate() {
+        let comma = if idx + 1 < diags.len() { "," } else { "" };
+        let rel = d
+            .related_files
+            .iter()
+            .map(|r| format!("\"{}\"", escape_json_string(r)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "    {{\"file\": \"{}\", \"line\": 1, \"column\": 1, \"severity\": \"{}\", \"code\": \"{}\", \"source\": \"mcp-budget\", \"message\": \"{}\", \"reclaimable_tokens\": {}, \"related_files\": [{rel}]}}{comma}",
+            escape_json_string(&d.file),
+            d.severity,
+            escape_json_string(&d.code),
+            escape_json_string(&d.message),
+            d.reclaimable_tokens
+        );
+    }
+    out.push_str("  ]\n}\n");
+    out
+}

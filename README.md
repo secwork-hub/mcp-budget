@@ -299,3 +299,10 @@ Emits deterministic Code Climate JSON (`blocker` for secret prefixes, `critical`
 ## Stability (v1.0.0)
 
 See [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Zero external crates, `63/63` tests passing.
+
+
+## IDE Diagnostics (`v1.1.0`)
+
+```bash
+mcp-budget . --format diagnostics > mcp-budget-diagnostics.json
+```
