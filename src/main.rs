@@ -1,7 +1,7 @@
 use mcp_budget::{
     apply_baseline_diff, apply_session_trace, compute_baseline_diff, default_config_json,
     discover_config, evaluate_budget, format_github, format_html_with_servers,
-    format_json_with_servers, format_markdown_summary_with_servers, format_markdown_with_servers,
+    format_json_with_servers, format_markdown_summary_with_servers, format_markdown_with_servers, format_sarif,
     format_text_summary_with_servers, format_text_with_servers, read_baseline, read_config,
     read_session_trace, resolve_config_baseline, scan_path, write_baseline, write_default_config,
     BudgetOverrides, Preset, ProjectConfig, ScanOptions,
@@ -17,6 +17,7 @@ enum OutputFormat {
     Markdown,
     Github,
     Html,
+    Sarif,
 }
 
 impl OutputFormat {
@@ -27,8 +28,9 @@ impl OutputFormat {
             "markdown" | "md" => Ok(OutputFormat::Markdown),
             "github" | "gha" => Ok(OutputFormat::Github),
             "html" => Ok(OutputFormat::Html),
+            "sarif" => Ok(OutputFormat::Sarif),
             other => Err(format!(
-                "unknown format '{other}' (expected text, json, markdown, github, or html)"
+                "unknown format '{other}' (expected text, json, markdown, github, html, or sarif)"
             )),
         }
     }
@@ -72,7 +74,7 @@ OPTIONS:\n\
     --no-config                 Disable auto-discovery of .mcp-budget.json\n\
     --init-config <PATH|->      Write default .mcp-budget.json template (or stdout for -)\n\
     --preset <NAME>             antigravity | claude-code | cursor (default: antigravity)\n\
-    --format <FMT>              text | json | markdown | github | html (default: text)\n\
+    --format <FMT>              text | json | markdown | github | html | sarif (default: text)\n\
     --max-rules <N>             Override rules token budget\n\
     --max-other <N>             Override skills + MCP token budget\n\
     --max-total <N>             Enforce combined total token budget\n\
@@ -429,6 +431,7 @@ fn main() -> ExitCode {
             }
         }
         OutputFormat::Github => format_github(&eval, strict),
+        OutputFormat::Sarif => format_sarif(&eval, strict),
         OutputFormat::Html => format_html_with_servers(&eval, strict, overrides.top, top_servers),
     };
     print!("{output}");
