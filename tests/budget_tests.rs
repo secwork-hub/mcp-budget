@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.8.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.9.0");
 }
 
 #[test]
@@ -1633,4 +1633,79 @@ fn cost_estimate_rejects_negative_rate() {
         "-1",
     ]);
     assert_eq!(code, 2);
+}
+
+
+#[test]
+fn gitlab_cq_emits_blocker_and_major_with_fingerprints() {
+    let tmp = TempDir::new("gitlab_cq_full");
+    let secret = "sk-demo-never-leak-gitlab-123456";
+    let para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{para}\n"));
+    tmp.write(
+        "mcp.json",
+        &format!(r#"{{"mcpServers": {{"srv": {{"command": "node", "env": {{"API_KEY": "{secret}"}}}}}}}}"#),
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "gitlab-cq",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(!stdout.contains(secret), "raw secret leaked in gitlab-cq");
+    let arr = parse_json(&stdout).unwrap();
+    let items = arr.as_array().unwrap();
+    let sec = items
+        .iter()
+        .find(|i| i.get("check_name").and_then(JsonValue::as_str) == Some("plaintext-secret"))
+        .expect("missing plaintext-secret");
+    assert_eq!(sec.get("severity").and_then(JsonValue::as_str), Some("blocker"));
+    assert_eq!(sec.get("fingerprint").and_then(JsonValue::as_str).unwrap().len(), 16);
+    assert_eq!(
+        sec.get("location").unwrap().get("path").and_then(JsonValue::as_str),
+        Some("mcp.json")
+    );
+    let dup = items
+        .iter()
+        .find(|i| i.get("check_name").and_then(JsonValue::as_str) == Some("duplicate-rule-blocks"))
+        .expect("missing duplicate-rule-blocks");
+    assert_eq!(dup.get("severity").and_then(JsonValue::as_str), Some("major"));
+}
+
+#[test]
+fn gitlab_cq_clean_repo_emits_empty_array() {
+    let tmp = TempDir::new("gitlab_cq_clean");
+    tmp.write("AGENTS.md", "# Clean\n\nShort rule.\n");
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "gitlab-cq",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    assert!(parsed.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn config_file_supports_cost_estimator_fields() {
+    let tmp = TempDir::new("config_cost_fields");
+    tmp.write("AGENTS.md", "# Agents\n\nKeep prompts concise and deterministic.\n");
+    tmp.write(
+        ".mcp-budget.json",
+        r#"{"cost_per_1m_usd": 3.0, "turns_per_day": 40, "devs": 4}"#,
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let ce = parsed.get("cost_estimate").unwrap();
+    assert_eq!(ce.get("turns_per_day").and_then(JsonValue::as_f64), Some(40.0));
+    assert_eq!(ce.get("devs").and_then(JsonValue::as_f64), Some(4.0));
+    assert!(ce.get("team_month_usd").and_then(JsonValue::as_f64).unwrap() > 0.0);
 }

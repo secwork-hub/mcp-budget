@@ -280,3 +280,17 @@ mcp-budget . --cost-per-1m 3.0 --turns-per-day 50 --devs 5 --format markdown
 ```
 
 Calculates per-turn, per-dev/month, and team/month context burn plus reclaimable duplicate-rule savings in `text`, `json`, `markdown`, and `html`.
+
+
+## GitLab Code Quality (v0.9.0)
+
+```yaml
+mcp-budget:
+  script:
+    - mcp-budget . --format gitlab-cq > gl-code-quality-report.json
+  artifacts:
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+Emits deterministic Code Climate JSON (`blocker` for secret prefixes, `critical`/`major` for budget & duplicate-rule issues) with 16-hex FNV-1a fingerprints. Also supports `cost_per_1m_usd`, `turns_per_day`, and `devs` in `.mcp-budget.json`.

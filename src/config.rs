@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILENAME: &str = ".mcp-budget.json";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectConfig {
     pub preset: Option<Preset>,
     pub format: Option<String>,
@@ -25,6 +25,29 @@ pub struct ProjectConfig {
     pub max_delta: Option<usize>,
     pub trace: Option<String>,
     pub max_injected: Option<usize>,
+    pub cost_per_1m_usd: Option<f64>,
+    pub turns_per_day: Option<usize>,
+    pub devs: Option<usize>,
+}
+
+fn opt_pos_usize(key: &str, val: &JsonValue) -> Result<Option<usize>, String> {
+    match opt_usize(key, val)? {
+        Some(0) => Err(format!("config field '{key}' must be >= 1")),
+        other => Ok(other),
+    }
+}
+
+fn opt_nonneg_f64(key: &str, val: &JsonValue) -> Result<Option<f64>, String> {
+    if matches!(val, JsonValue::Null) {
+        return Ok(None);
+    }
+    let num = val
+        .as_f64()
+        .ok_or_else(|| format!("config field '{key}' must be a number"))?;
+    if !num.is_finite() || num < 0.0 {
+        return Err(format!("config field '{key}' must be finite and >= 0"));
+    }
+    Ok(Some(num))
 }
 
 fn opt_usize(key: &str, val: &JsonValue) -> Result<Option<usize>, String> {
@@ -106,6 +129,9 @@ pub fn parse_config(content: &str) -> Result<ProjectConfig, String> {
             "max_delta" => cfg.max_delta = opt_usize("max_delta", val)?,
             "trace" => cfg.trace = opt_string("trace", val)?,
             "max_injected" => cfg.max_injected = opt_usize("max_injected", val)?,
+            "cost_per_1m_usd" => cfg.cost_per_1m_usd = opt_nonneg_f64("cost_per_1m_usd", val)?,
+            "turns_per_day" => cfg.turns_per_day = opt_pos_usize("turns_per_day", val)?,
+            "devs" => cfg.devs = opt_pos_usize("devs", val)?,
             other => return Err(format!("unknown config key '{other}'")),
         }
     }
@@ -162,7 +188,10 @@ pub fn default_config_json() -> String {
   "baseline": null,
   "max_delta": null,
   "trace": null,
-  "max_injected": null
+  "max_injected": null,
+  "cost_per_1m_usd": null,
+  "turns_per_day": null,
+  "devs": null
 }
 "#
     .to_string()
