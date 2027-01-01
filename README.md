@@ -257,3 +257,8 @@ jobs:
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+## Duplicate Rule Blocks (v0.6.0)
+
+Strips YAML frontmatter, flags paragraphs (`>=48` chars, `>=12` tokens) duplicated across 2+ rule files, reports `reclaimable_tokens` in all formatters, and emits a `duplicate-rule-blocks` warning check.

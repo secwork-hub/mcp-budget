@@ -203,6 +203,26 @@ fn format_text_inner(
         }
     }
 
+    if !eval.duplicate_rule_blocks.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nDuplicate Rule Blocks ({} found, ~{} reclaimable tokens):",
+            eval.duplicate_rule_blocks.len(),
+            eval.reclaimable_tokens
+        );
+        for blk in eval.duplicate_rule_blocks.iter().take(top.max(5)) {
+            let _ = writeln!(
+                out,
+                "  - ~{} wasted ({} tok x {} files): {} [{}]",
+                blk.wasted_tokens,
+                blk.tokens,
+                blk.files.len(),
+                blk.preview,
+                blk.files.join(", ")
+            );
+        }
+    }
+
     if summary_only {
         let (pass, warn, fail) = count_checks(eval);
         let _ = writeln!(
@@ -327,6 +347,44 @@ pub fn format_json_with_servers(
         &eval.duplicate_mcp_servers,
         true,
     );
+    let _ = writeln!(out, "  \"reclaimable_tokens\": {},", eval.reclaimable_tokens);
+    out.push_str("  \"duplicate_rule_blocks\": [\n");
+    for (idx, blk) in eval.duplicate_rule_blocks.iter().enumerate() {
+        let comma = if idx + 1 < eval.duplicate_rule_blocks.len() { "," } else { "" };
+        let files_json: Vec<String> = blk
+            .files
+            .iter()
+            .map(|f| format!("\"{}\"", escape_json_string(f)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "    {{\"preview\": \"{}\", \"tokens\": {}, \"wasted_tokens\": {}, \"files\": [{}]}}{comma}",
+            escape_json_string(&blk.preview),
+            blk.tokens,
+            blk.wasted_tokens,
+            files_json.join(", ")
+        );
+    }
+    out.push_str("  ],\n");
+    let _ = writeln!(out, "  \"reclaimable_tokens\": {},", eval.reclaimable_tokens);
+    out.push_str("  \"duplicate_rule_blocks\": [\n");
+    for (idx, blk) in eval.duplicate_rule_blocks.iter().enumerate() {
+        let comma = if idx + 1 < eval.duplicate_rule_blocks.len() { "," } else { "" };
+        let files_json: Vec<String> = blk
+            .files
+            .iter()
+            .map(|f| format!("\"{}\"", escape_json_string(f)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "    {{\"preview\": \"{}\", \"tokens\": {}, \"wasted_tokens\": {}, \"files\": [{}]}}{comma}",
+            escape_json_string(&blk.preview),
+            blk.tokens,
+            blk.wasted_tokens,
+            files_json.join(", ")
+        );
+    }
+    out.push_str("  ],\n");
     write_json_string_array(
         &mut out,
         "missing_skill_frontmatter",
@@ -633,6 +691,28 @@ fn format_markdown_inner(
                 item.name,
                 item.tokens,
                 item.body_tokens
+            );
+        }
+    }
+
+    if !eval.duplicate_rule_blocks.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n### Duplicate Rule Blocks ({} found, ~{} reclaimable tokens)\n",
+            eval.duplicate_rule_blocks.len(),
+            eval.reclaimable_tokens
+        );
+        out.push_str("| Wasted | Tokens | Files | Preview |\n");
+        out.push_str("| ---: | ---: | --- | --- |\n");
+        for blk in eval.duplicate_rule_blocks.iter().take(top.max(5)) {
+            let preview_esc = blk.preview.replace('|', "\\|");
+            let _ = writeln!(
+                out,
+                "| ~{} | {} | {} | {} |",
+                blk.wasted_tokens,
+                blk.tokens,
+                blk.files.join(", "),
+                preview_esc
             );
         }
     }
@@ -957,6 +1037,27 @@ footer{margin-top:24px;color:var(--muted);font-size:12px;text-align:right}\
                 escape_html(&item.name),
                 item.tokens,
                 item.body_tokens
+            );
+        }
+        out.push_str("</tbody></table>\n");
+    }
+
+    if !eval.duplicate_rule_blocks.is_empty() {
+        let _ = writeln!(
+            out,
+            "<h2>Duplicate Rule Blocks ({} found, ~{} reclaimable tokens)</h2>\n",
+            eval.duplicate_rule_blocks.len(),
+            eval.reclaimable_tokens
+        );
+        out.push_str("<table><thead><tr><th>Wasted</th><th>Block</th><th>Files</th><th>Preview</th></tr></thead><tbody>\n");
+        for blk in &eval.duplicate_rule_blocks {
+            let _ = writeln!(
+                out,
+                "<tr><td>~{}</td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>",
+                blk.wasted_tokens,
+                blk.tokens,
+                escape_html(&blk.files.join(", ")),
+                escape_html(&blk.preview)
             );
         }
         out.push_str("</tbody></table>\n");

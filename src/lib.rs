@@ -28,7 +28,7 @@ pub use format::{
     format_text_summary_with_servers, format_text_with_servers,
 };
 pub use json::{escape_json_string, parse_json, JsonValue};
-pub use scanner::{scan_path, Category, FindingItem, ScanOptions, ScanReport, SecretFinding};
+pub use scanner::{detect_duplicate_rule_blocks, scan_path, Category, DuplicateRuleBlock, FindingItem, ScanOptions, ScanReport, SecretFinding};
 pub use tokens::estimate_tokens;
 pub use trace::{
     analyze_session_trace, apply_session_trace, classify_tool_server,

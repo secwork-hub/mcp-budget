@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.5.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.6.0");
 }
 
 #[test]
@@ -1341,4 +1341,122 @@ fn test_cli_top_servers_limits_output() {
         .and_then(JsonValue::as_array)
         .unwrap();
     assert_eq!(servers.len(), 1);
+}
+
+
+#[test]
+fn detects_duplicate_rule_blocks_across_files() {
+    let tmp = TempDir::new("dup_rule_blocks");
+    let shared_para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{shared_para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{shared_para}\n"));
+    tmp.write(
+        ".cursor/rules/security.mdc",
+        &format!("---\ndescription: security rules\n---\n\n{shared_para}\n"),
+    );
+
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let reclaimable = parsed
+        .get("reclaimable_tokens")
+        .and_then(JsonValue::as_f64)
+        .unwrap() as usize;
+    assert!(reclaimable >= 24, "expected reclaimable >= 24, got {reclaimable}");
+    let blocks = parsed
+        .get("duplicate_rule_blocks")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    assert_eq!(blocks.len(), 1);
+    let files = blocks[0].get("files").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(files.len(), 3);
+}
+
+#[test]
+fn ignores_short_and_frontmatter_only_duplicate_blocks() {
+    let tmp = TempDir::new("dup_rule_short");
+    tmp.write(
+        ".cursor/rules/a.mdc",
+        "---\ndescription: identical frontmatter description that is quite long indeed\n---\n\nShort line.\n",
+    );
+    tmp.write(
+        ".cursor/rules/b.mdc",
+        "---\ndescription: identical frontmatter description that is quite long indeed\n---\n\nShort line.\n",
+    );
+
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    assert_eq!(
+        parsed
+            .get("reclaimable_tokens")
+            .and_then(JsonValue::as_f64)
+            .unwrap() as usize,
+        0
+    );
+    assert!(parsed
+        .get("duplicate_rule_blocks")
+        .and_then(JsonValue::as_array)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn duplicate_rule_blocks_render_in_markdown_and_html() {
+    let tmp = TempDir::new("dup_rule_formats");
+    let shared_para = "Never commit credentials, API keys, or private tokens into git repositories; always load them from a secret store.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{shared_para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{shared_para}\n"));
+
+    let (code_md, md_out, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(code_md, 0);
+    assert!(md_out.contains("### Duplicate Rule Blocks"));
+    assert!(md_out.contains("reclaimable tokens"));
+
+    let (code_html, html_out, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "html",
+    ]);
+    assert_eq!(code_html, 0);
+    assert!(html_out.contains("Duplicate Rule Blocks"));
+    assert!(html_out.contains("reclaimable tokens"));
+}
+
+#[test]
+fn duplicate_rule_blocks_emit_summary_warn_check() {
+    let tmp = TempDir::new("dup_rule_warn");
+    let shared_para = "Prefer deterministic, zero-dependency checks in CI pipelines so failures remain reproducible on every runner.";
+    tmp.write("AGENTS.md", &format!("{shared_para}\n"));
+    tmp.write("CLAUDE.md", &format!("{shared_para}\n"));
+
+    let (code, stdout, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--summary-only",
+    ]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("Duplicate Rule Blocks"));
+    let (strict_code, _, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--strict",
+    ]);
+    assert_ne!(strict_code, 0, "expected --strict to fail on duplicate-rule-blocks warning");
 }

@@ -81,11 +81,22 @@ pub struct SecretFinding {
     pub prefix: String,
 }
 
+/// Cross-file duplicated rule paragraph detected across two or more rule files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateRuleBlock {
+    pub preview: String,
+    pub tokens: usize,
+    pub files: Vec<String>,
+    pub wasted_tokens: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScanReport {
     pub items: Vec<FindingItem>,
     pub duplicate_skills: Vec<String>,
     pub duplicate_mcp_servers: Vec<String>,
+    pub duplicate_rule_blocks: Vec<DuplicateRuleBlock>,
+    pub reclaimable_tokens: usize,
     pub missing_skill_frontmatter: Vec<String>,
     pub secret_findings: Vec<SecretFinding>,
     pub mcp_server_count: usize,
@@ -101,6 +112,7 @@ pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
     let mut seen_mcp: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut dup_skill_set = BTreeSet::new();
     let mut dup_mcp_set = BTreeSet::new();
+    let mut rule_contents: Vec<(String, String)> = Vec::new();
 
     for path in files {
         let rel = normalize_rel(root, &path);
@@ -122,6 +134,7 @@ pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
         if is_rule_file(&rel, file_name) {
             if let Ok(content) = fs::read_to_string(&path) {
                 let tokens = estimate_tokens(&content);
+                rule_contents.push((rel.clone(), content.clone()));
                 report.items.push(FindingItem {
                     category: Category::Rules,
                     path: rel,
@@ -201,7 +214,84 @@ pub fn scan_path(root: &Path, options: &ScanOptions) -> ScanReport {
 
     report.duplicate_skills = dup_skill_set.into_iter().collect();
     report.duplicate_mcp_servers = dup_mcp_set.into_iter().collect();
+    let (dup_blocks, reclaimable) = detect_duplicate_rule_blocks(&rule_contents);
+    report.duplicate_rule_blocks = dup_blocks;
+    report.reclaimable_tokens = reclaimable;
     report
+}
+
+fn strip_yaml_frontmatter(content: &str) -> &str {
+    let norm = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let Some(after_open) = norm
+        .strip_prefix("---\r\n")
+        .or_else(|| norm.strip_prefix("---\n"))
+    else {
+        return norm;
+    };
+    if let Some(pos) = after_open.find("\n---\n") {
+        return &after_open[pos + 5..];
+    }
+    if let Some(pos) = after_open.find("\r\n---\r\n") {
+        return &after_open[pos + 7..];
+    }
+    norm
+}
+
+fn normalize_paragraph(block: &str) -> String {
+    block.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+/// Detect paragraphs (>=48 chars and >=12 tokens) duplicated across >=2 rule files.
+pub fn detect_duplicate_rule_blocks(rule_files: &[(String, String)]) -> (Vec<DuplicateRuleBlock>, usize) {
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (rel, content) in rule_files {
+        let body = strip_yaml_frontmatter(content).replace("\r\n", "\n");
+        for raw_block in body.split("\n\n") {
+            let norm = normalize_paragraph(raw_block);
+            if norm.chars().count() < 48 {
+                continue;
+            }
+            let tokens = estimate_tokens(&norm);
+            if tokens < 12 {
+                continue;
+            }
+            seen.entry(norm).or_default().insert(rel.clone());
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut total_wasted = 0usize;
+    for (text, files_set) in seen {
+        if files_set.len() < 2 {
+            continue;
+        }
+        let tokens = estimate_tokens(&text);
+        let wasted_tokens = tokens * (files_set.len() - 1);
+        total_wasted += wasted_tokens;
+        blocks.push(DuplicateRuleBlock {
+            preview: truncate_preview(&text, 96),
+            tokens,
+            files: files_set.into_iter().collect(),
+            wasted_tokens,
+        });
+    }
+    blocks.sort_by(|a, b| {
+        b.wasted_tokens
+            .cmp(&a.wasted_tokens)
+            .then_with(|| b.tokens.cmp(&a.tokens))
+            .then_with(|| a.preview.cmp(&b.preview))
+    });
+    (blocks, total_wasted)
 }
 
 fn collect_files(root: &Path, dir: &Path, ignore_dirs: &[String], out: &mut Vec<PathBuf>) {

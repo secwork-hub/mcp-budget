@@ -1,7 +1,7 @@
 //! Budget presets, overrides, evaluation checks, and exit-code calculation.
 
 use crate::baseline::BaselineDiff;
-use crate::scanner::{Category, FindingItem, ScanReport, SecretFinding};
+use crate::scanner::{Category, DuplicateRuleBlock, FindingItem, ScanReport, SecretFinding};
 use crate::trace::{compute_static_server_breakdown, ServerBreakdown, SessionTraceReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +109,8 @@ pub struct BudgetEvaluation {
     pub items: Vec<FindingItem>,
     pub duplicate_skills: Vec<String>,
     pub duplicate_mcp_servers: Vec<String>,
+    pub duplicate_rule_blocks: Vec<DuplicateRuleBlock>,
+    pub reclaimable_tokens: usize,
     pub missing_skill_frontmatter: Vec<String>,
     pub secret_findings: Vec<SecretFinding>,
     pub baseline_diff: Option<BaselineDiff>,
@@ -213,6 +215,19 @@ pub fn evaluate_budget(
         });
     }
 
+    if !scan.duplicate_rule_blocks.is_empty() {
+        checks.push(CheckResult {
+            name: "duplicate-rule-blocks".to_string(),
+            status: CheckStatus::Warn,
+            message: format!(
+                "{} duplicate rule block(s) across files (~{} reclaimable tokens)",
+                scan.duplicate_rule_blocks.len(),
+                scan.reclaimable_tokens
+            ),
+            file: None,
+        });
+    }
+
     for path in &scan.missing_skill_frontmatter {
         checks.push(CheckResult {
             name: "missing-skill-frontmatter".to_string(),
@@ -258,6 +273,8 @@ pub fn evaluate_budget(
         items,
         duplicate_skills: scan.duplicate_skills.clone(),
         duplicate_mcp_servers: scan.duplicate_mcp_servers.clone(),
+        duplicate_rule_blocks: scan.duplicate_rule_blocks.clone(),
+        reclaimable_tokens: scan.reclaimable_tokens,
         missing_skill_frontmatter: scan.missing_skill_frontmatter.clone(),
         secret_findings: scan.secret_findings.clone(),
         baseline_diff: None,
