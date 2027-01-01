@@ -1437,3 +1437,103 @@ pub fn format_sarif(eval: &BudgetEvaluation, strict: bool) -> String {
     out.push_str("}\n");
     out
 }
+
+
+fn fnv1a_64_hex(parts: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            hash ^= 0x1f;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+/// Format evaluation findings as GitLab Code Quality JSON (`artifacts:reports:codequality`).
+/// Pass checks emit no issues; secret values are strictly redacted.
+pub fn format_gitlab_codequality(eval: &BudgetEvaluation, strict: bool) -> String {
+    struct CqIssue {
+        description: String,
+        check_name: String,
+        fingerprint: String,
+        severity: &'static str,
+        path: String,
+    }
+
+    let mut issues: Vec<CqIssue> = Vec::new();
+    for check in &eval.checks {
+        let severity = match check.status {
+            CheckStatus::Pass => continue,
+            CheckStatus::Fail => {
+                if check.name == "plaintext-secret" {
+                    "blocker"
+                } else {
+                    "critical"
+                }
+            }
+            CheckStatus::Warn => {
+                if strict {
+                    "critical"
+                } else {
+                    "major"
+                }
+            }
+        };
+
+        if check.name == "duplicate-rule-blocks" && !eval.duplicate_rule_blocks.is_empty() {
+            for blk in &eval.duplicate_rule_blocks {
+                let path = blk.files.first().cloned().unwrap_or_else(|| ".".to_string());
+                let description = format!(
+                    "Duplicate rule block (~{} wasted tokens across {}): {}",
+                    blk.wasted_tokens,
+                    blk.files.join(", "),
+                    blk.preview
+                );
+                let fingerprint = fnv1a_64_hex(&["duplicate-rule-blocks", &path, &blk.preview]);
+                issues.push(CqIssue {
+                    description,
+                    check_name: "duplicate-rule-blocks".to_string(),
+                    fingerprint,
+                    severity,
+                    path,
+                });
+            }
+            continue;
+        }
+
+        let path = check.file.clone().unwrap_or_else(|| ".".to_string());
+        let fingerprint = fnv1a_64_hex(&[&check.name, &path, &check.message]);
+        issues.push(CqIssue {
+            description: check.message.clone(),
+            check_name: check.name.clone(),
+            fingerprint,
+            severity,
+            path,
+        });
+    }
+
+    if issues.is_empty() {
+        return "[]\n".to_string();
+    }
+
+    let mut out = String::from("[\n");
+    for (idx, issue) in issues.iter().enumerate() {
+        let comma = if idx + 1 < issues.len() { "," } else { "" };
+        let _ = writeln!(
+            out,
+            "  {{\"description\": \"{}\", \"check_name\": \"{}\", \"fingerprint\": \"{}\", \"severity\": \"{}\", \"location\": {{\"path\": \"{}\", \"lines\": {{\"begin\": 1}}}}}}{comma}",
+            escape_json_string(&issue.description),
+            escape_json_string(&issue.check_name),
+            issue.fingerprint,
+            issue.severity,
+            escape_json_string(&issue.path)
+        );
+    }
+    out.push_str("]\n");
+    out
+}
