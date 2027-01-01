@@ -271,3 +271,12 @@ mcp-budget . --format sarif > mcp-budget.sarif
 ```
 
 Emits SARIF 2.1.0 with rule metadata, `error`/`warning` levels (strict-aware), primary `locations` and `relatedLocations` for cross-file duplicate rule blocks, and redacted secret-prefix findings.
+
+
+## Estimated Context Burn in USD (v0.8.0)
+
+```bash
+mcp-budget . --cost-per-1m 3.0 --turns-per-day 50 --devs 5 --format markdown
+```
+
+Calculates per-turn, per-dev/month, and team/month context burn plus reclaimable duplicate-rule savings in `text`, `json`, `markdown`, and `html`.

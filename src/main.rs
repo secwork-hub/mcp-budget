@@ -1,10 +1,11 @@
 use mcp_budget::{
-    apply_baseline_diff, apply_session_trace, compute_baseline_diff, default_config_json,
+    apply_baseline_diff, apply_cost_estimate, apply_session_trace, compute_baseline_diff,
+    default_config_json,
     discover_config, evaluate_budget, format_github, format_html_with_servers,
     format_json_with_servers, format_markdown_summary_with_servers, format_markdown_with_servers, format_sarif,
     format_text_summary_with_servers, format_text_with_servers, read_baseline, read_config,
     read_session_trace, resolve_config_baseline, scan_path, write_baseline, write_default_config,
-    BudgetOverrides, Preset, ProjectConfig, ScanOptions,
+    BudgetOverrides, CostConfig, Preset, ProjectConfig, ScanOptions,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,9 @@ struct CliArgs {
     config: Option<PathBuf>,
     no_config: bool,
     init_config: Option<String>,
+    cost_per_1m: Option<f64>,
+    turns_per_day: Option<usize>,
+    devs: Option<usize>,
 }
 
 fn print_help() {
@@ -89,6 +93,9 @@ OPTIONS:\n\
     --max-delta <N>             Fail if total token delta vs baseline exceeds N\n\
     --trace <PATH>              Compare static inventory against JSON/JSONL session trace\n\
     --max-injected <N>          Fail if session-injected tokens exceed N\n\
+    --cost-per-1m <USD>         Estimate monthly context burn in USD per 1M input tokens\n\
+    --turns-per-day <N>         Turns per dev per workday for cost estimate (default: 50)\n\
+    --devs <N>                  Team size for cost estimate (default: 1)\n\
     --summary-only              Show totals, top items, and check counts only (text/markdown)\n\
     --strict                    Treat warnings as errors (exit code 1)\n\
     -V, --version               Print version information\n\
@@ -129,6 +136,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
     let mut config_path: Option<PathBuf> = None;
     let mut no_config = false;
     let mut init_config: Option<String> = None;
+    let mut cost_per_1m: Option<f64> = None;
+    let mut turns_per_day: Option<usize> = None;
+    let mut devs: Option<usize> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -222,6 +232,28 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
             "--top-servers" => {
                 top_servers = Some(parse_usize_arg("--top-servers", args.next())?);
             }
+            "--cost-per-1m" => {
+                let raw = args.next().ok_or_else(|| "missing value for --cost-per-1m".to_string())?;
+                let val: f64 = raw.parse().map_err(|_| format!("invalid float '{raw}' for --cost-per-1m"))?;
+                if !val.is_finite() || val < 0.0 {
+                    return Err(format!("invalid --cost-per-1m '{raw}' (must be finite and >= 0)"));
+                }
+                cost_per_1m = Some(val);
+            }
+            "--turns-per-day" => {
+                let v = parse_usize_arg("--turns-per-day", args.next())?;
+                if v == 0 {
+                    return Err("--turns-per-day must be >= 1".to_string());
+                }
+                turns_per_day = Some(v);
+            }
+            "--devs" => {
+                let v = parse_usize_arg("--devs", args.next())?;
+                if v == 0 {
+                    return Err("--devs must be >= 1".to_string());
+                }
+                devs = Some(v);
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}'"));
             }
@@ -261,6 +293,9 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliArgs>
         config: config_path,
         no_config,
         init_config,
+        cost_per_1m,
+        turns_per_day,
+        devs,
     }))
 }
 
@@ -412,6 +447,18 @@ fn main() -> ExitCode {
             eprintln!("error: {err}");
             return ExitCode::from(2);
         }
+    }
+
+    if let Some(rate) = cli.cost_per_1m {
+        apply_cost_estimate(
+            &mut eval,
+            &CostConfig {
+                cost_per_1m_usd: rate,
+                turns_per_day: cli.turns_per_day.unwrap_or(50),
+                workdays_per_month: 22,
+                devs: cli.devs.unwrap_or(1),
+            },
+        );
     }
 
     let output = match format {
