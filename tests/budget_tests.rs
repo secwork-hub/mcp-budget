@@ -337,7 +337,7 @@ fn test_cli_version_flag() {
         .expect("run mcp-budget --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim(), "mcp-budget 0.6.0");
+    assert_eq!(stdout.trim(), "mcp-budget 0.7.0");
 }
 
 #[test]
@@ -1459,4 +1459,112 @@ fn duplicate_rule_blocks_emit_summary_warn_check() {
         "--strict",
     ]);
     assert_ne!(strict_code, 0, "expected --strict to fail on duplicate-rule-blocks warning");
+}
+
+
+#[test]
+fn sarif_output_is_valid_2_1_0_with_secret_and_budget_findings() {
+    let tmp = TempDir::new("sarif_secret");
+    let secret = "sk-demo-super-secret-value-987654";
+    tmp.write(
+        "mcp.json",
+        &format!(r#"{{"mcpServers": {{"srv": {{"command": "node", "env": {{"API_KEY": "{secret}"}}}}}}}}"#),
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(code, 1, "expected exit 1 on secret finding, stderr: {stderr}");
+    assert!(!stdout.contains(secret), "raw secret leaked into SARIF output");
+    let parsed = parse_json(&stdout).unwrap();
+    assert_eq!(parsed.get("version").and_then(JsonValue::as_str), Some("2.1.0"));
+    let runs = parsed.get("runs").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(runs.len(), 1);
+    let driver = runs[0].get("tool").unwrap().get("driver").unwrap();
+    assert_eq!(driver.get("name").and_then(JsonValue::as_str), Some("mcp-budget"));
+    let results = runs[0].get("results").and_then(JsonValue::as_array).unwrap();
+    let sec_res = results
+        .iter()
+        .find(|r| r.get("ruleId").and_then(JsonValue::as_str) == Some("plaintext-secret"))
+        .expect("missing plaintext-secret SARIF result");
+    assert_eq!(sec_res.get("level").and_then(JsonValue::as_str), Some("error"));
+    let uri = sec_res
+        .get("locations")
+        .and_then(JsonValue::as_array)
+        .unwrap()[0]
+        .get("physicalLocation")
+        .unwrap()
+        .get("artifactLocation")
+        .unwrap()
+        .get("uri")
+        .and_then(JsonValue::as_str);
+    assert_eq!(uri, Some("mcp.json"));
+}
+
+#[test]
+fn sarif_emits_duplicate_rule_blocks_with_related_locations() {
+    let tmp = TempDir::new("sarif_dup_blocks");
+    let para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{para}\n"));
+
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let results = parsed.get("runs").and_then(JsonValue::as_array).unwrap()[0]
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    let dup = results
+        .iter()
+        .find(|r| r.get("ruleId").and_then(JsonValue::as_str) == Some("duplicate-rule-blocks"))
+        .expect("missing duplicate-rule-blocks SARIF result");
+    assert_eq!(dup.get("level").and_then(JsonValue::as_str), Some("warning"));
+    assert!(dup.get("locations").and_then(JsonValue::as_array).unwrap().len() == 1);
+    assert!(dup.get("relatedLocations").and_then(JsonValue::as_array).unwrap().len() == 1);
+
+    let (scode, sstdout, _) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "sarif",
+        "--strict",
+    ]);
+    assert_eq!(scode, 1);
+    let sparsed = parse_json(&sstdout).unwrap();
+    let sresults = sparsed.get("runs").and_then(JsonValue::as_array).unwrap()[0]
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    let sdup = sresults
+        .iter()
+        .find(|r| r.get("ruleId").and_then(JsonValue::as_str) == Some("duplicate-rule-blocks"))
+        .unwrap();
+    assert_eq!(sdup.get("level").and_then(JsonValue::as_str), Some("error"));
+}
+
+#[test]
+fn sarif_clean_repo_emits_empty_results() {
+    let tmp = TempDir::new("sarif_clean");
+    tmp.write("AGENTS.md", "# Clean\n\nShort and clean rule file.\n");
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    let results = parsed.get("runs").and_then(JsonValue::as_array).unwrap()[0]
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .unwrap();
+    assert!(results.is_empty());
 }

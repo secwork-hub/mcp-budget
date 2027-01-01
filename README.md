@@ -262,3 +262,12 @@ MIT — see [LICENSE](LICENSE).
 ## Duplicate Rule Blocks (v0.6.0)
 
 Strips YAML frontmatter, flags paragraphs (`>=48` chars, `>=12` tokens) duplicated across 2+ rule files, reports `reclaimable_tokens` in all formatters, and emits a `duplicate-rule-blocks` warning check.
+
+
+## SARIF 2.1.0 / GitHub Code Scanning (v0.7.0)
+
+```bash
+mcp-budget . --format sarif > mcp-budget.sarif
+```
+
+Emits SARIF 2.1.0 with rule metadata, `error`/`warning` levels (strict-aware), primary `locations` and `relatedLocations` for cross-file duplicate rule blocks, and redacted secret-prefix findings.

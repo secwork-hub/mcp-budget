@@ -24,7 +24,7 @@ pub use config::{
 pub use format::{
     format_github, format_html, format_html_with_servers, format_json, format_json_with_servers,
     format_markdown, format_markdown_summary, format_markdown_summary_with_servers,
-    format_markdown_with_servers, format_text, format_text_summary,
+    format_markdown_with_servers, format_sarif, format_text, format_text_summary,
     format_text_summary_with_servers, format_text_with_servers,
 };
 pub use json::{escape_json_string, parse_json, JsonValue};

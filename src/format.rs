@@ -1172,3 +1172,200 @@ fn escape_github_property(s: &str) -> String {
         .replace(':', "%3A")
         .replace(',', "%2C")
 }
+
+
+fn sarif_rule_meta(rule_id: &str) -> (&'static str, &'static str) {
+    match rule_id {
+        "rules-budget" => (
+            "Rules context token budget exceeded or approaching limit",
+            "Total tokens in always-on rule files (AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules/*) exceeded or neared the configured cap.",
+        ),
+        "other-budget" => (
+            "Skills and MCP context token budget exceeded or approaching limit",
+            "Combined tokens for skills and MCP server definitions exceeded or neared the configured cap.",
+        ),
+        "total-budget" => (
+            "Total context token budget exceeded or approaching limit",
+            "Combined rules, skills, and MCP tokens exceeded or neared --max-total.",
+        ),
+        "max-file" => (
+            "Single file exceeds per-file token cap",
+            "An individual rule, skill, or MCP configuration file exceeded --max-file.",
+        ),
+        "duplicate-skill" => (
+            "Duplicate skill name detected",
+            "Multiple SKILL.md files declare the same skill name.",
+        ),
+        "duplicate-mcp-server" => (
+            "Duplicate MCP server name detected",
+            "Multiple MCP configuration files define the same server name.",
+        ),
+        "duplicate-rule-blocks" => (
+            "Duplicate rule paragraph across rule files",
+            "Identical rule paragraph appears in two or more rule files, wasting context tokens.",
+        ),
+        "missing-skill-frontmatter" => (
+            "Skill file missing required frontmatter",
+            "SKILL.md is missing required name or description YAML frontmatter.",
+        ),
+        "plaintext-secret" => (
+            "Possible hardcoded secret prefix in MCP config",
+            "An MCP config env/headers field matches a known secret prefix. Values are strictly redacted.",
+        ),
+        "max-delta" => (
+            "Token delta vs baseline exceeded cap",
+            "Current scan increased total tokens beyond --max-delta relative to the baseline snapshot.",
+        ),
+        "max-injected" => (
+            "Session-injected tokens exceeded cap",
+            "Actual injected tokens observed in the session trace exceeded --max-injected.",
+        ),
+        _ => (
+            "Context budget diagnostic",
+            "Finding reported by mcp-budget context budget evaluation.",
+        ),
+    }
+}
+
+/// Format evaluation findings as SARIF 2.1.0 for GitHub Code Scanning / Security tab.
+/// Pass checks emit no results; secret values are never emitted.
+pub fn format_sarif(eval: &BudgetEvaluation, strict: bool) -> String {
+    let mut results: Vec<(String, &'static str, String, Option<String>, Vec<String>)> = Vec::new();
+    let mut seen_rules: Vec<String> = Vec::new();
+    let mut push_rule = |id: &str| {
+        if !seen_rules.iter().any(|r| r == id) {
+            seen_rules.push(id.to_string());
+        }
+    };
+
+    for check in &eval.checks {
+        let level = match check.status {
+            CheckStatus::Pass => continue,
+            CheckStatus::Fail => "error",
+            CheckStatus::Warn => {
+                if strict {
+                    "error"
+                } else {
+                    "warning"
+                }
+            }
+        };
+
+        if check.name == "duplicate-rule-blocks" && !eval.duplicate_rule_blocks.is_empty() {
+            push_rule("duplicate-rule-blocks");
+            for blk in &eval.duplicate_rule_blocks {
+                let primary = blk.files.first().cloned();
+                let related = if blk.files.len() > 1 {
+                    blk.files[1..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let msg = format!(
+                    "Duplicate rule block (~{} wasted tokens, {} tok across {} files): {}",
+                    blk.wasted_tokens,
+                    blk.tokens,
+                    blk.files.len(),
+                    blk.preview
+                );
+                results.push((
+                    "duplicate-rule-blocks".to_string(),
+                    level,
+                    msg,
+                    primary,
+                    related,
+                ));
+            }
+            continue;
+        }
+
+        push_rule(&check.name);
+        results.push((
+            check.name.clone(),
+            level,
+            check.message.clone(),
+            check.file.clone(),
+            Vec::new(),
+        ));
+    }
+
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n");
+    out.push_str("  \"version\": \"2.1.0\",\n");
+    out.push_str("  \"runs\": [\n");
+    out.push_str("    {\n");
+    out.push_str("      \"tool\": {\n");
+    out.push_str("        \"driver\": {\n");
+    out.push_str("          \"name\": \"mcp-budget\",\n");
+    let _ = writeln!(
+        out,
+        "          \"version\": \"{}\",",
+        escape_json_string(env!("CARGO_PKG_VERSION"))
+    );
+    out.push_str("          \"informationUri\": \"https://github.com/secwork-hub/mcp-budget\",\n");
+    out.push_str("          \"rules\": [");
+    if !seen_rules.is_empty() {
+        out.push('\n');
+        for (idx, rule_id) in seen_rules.iter().enumerate() {
+            let (short_desc, full_desc) = sarif_rule_meta(rule_id);
+            let comma = if idx + 1 < seen_rules.len() { "," } else { "" };
+            let _ = writeln!(
+                out,
+                "            {{\"id\": \"{}\", \"shortDescription\": {{\"text\": \"{}\"}}, \"fullDescription\": {{\"text\": \"{}\"}}}}{comma}",
+                escape_json_string(rule_id),
+                escape_json_string(short_desc),
+                escape_json_string(full_desc)
+            );
+        }
+        out.push_str("          ]\n");
+    } else {
+        out.push_str("]\n");
+    }
+    out.push_str("        }\n");
+    out.push_str("      },\n");
+    out.push_str("      \"results\": [");
+    if !results.is_empty() {
+        out.push('\n');
+        for (idx, (rule_id, level, msg, primary, related)) in results.iter().enumerate() {
+            let comma = if idx + 1 < results.len() { "," } else { "" };
+            out.push_str("        {\n");
+            let _ = writeln!(out, "          \"ruleId\": \"{}\",", escape_json_string(rule_id));
+            let _ = writeln!(out, "          \"level\": \"{level}\",");
+            let _ = writeln!(
+                out,
+                "          \"message\": {{\"text\": \"{}\"}}{}",
+                escape_json_string(msg),
+                if primary.is_some() || !related.is_empty() { "," } else { "" }
+            );
+            if let Some(uri) = primary {
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": \"{}\"}}}}}}]{}",
+                    escape_json_string(uri),
+                    if !related.is_empty() { "," } else { "" }
+                );
+            }
+            if !related.is_empty() {
+                out.push_str("          \"relatedLocations\": [");
+                for (ridx, rel_uri) in related.iter().enumerate() {
+                    let rcomma = if ridx + 1 < related.len() { "," } else { "" };
+                    let _ = write!(
+                        out,
+                        "{{\"id\": {}, \"physicalLocation\": {{\"artifactLocation\": {{\"uri\": \"{}\"}}}}, \"message\": {{\"text\": \"Also duplicated here\"}}}}{rcomma}",
+                        ridx + 1,
+                        escape_json_string(rel_uri)
+                    );
+                }
+                out.push_str("]\n");
+            }
+            let _ = writeln!(out, "        }}{comma}");
+        }
+        out.push_str("      ]\n");
+    } else {
+        out.push_str("]\n");
+    }
+    out.push_str("    }\n");
+    out.push_str("  ]\n");
+    out.push_str("}\n");
+    out
+}
