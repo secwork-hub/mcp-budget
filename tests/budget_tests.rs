@@ -1709,3 +1709,86 @@ fn config_file_supports_cost_estimator_fields() {
     assert_eq!(ce.get("devs").and_then(JsonValue::as_f64), Some(4.0));
     assert!(ce.get("team_month_usd").and_then(JsonValue::as_f64).unwrap() > 0.0);
 }
+
+#[test]
+fn diagnostics_clean_repo_emits_empty_list() {
+    let tmp = TempDir::new("diag_clean");
+    tmp.write("AGENTS.md", "# Clean\n\nShort rule.\n");
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "diagnostics",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    assert_eq!(
+        parsed.get("schema").and_then(JsonValue::as_str),
+        Some("mcp-budget.diagnostics.v1")
+    );
+    assert_eq!(parsed.get("status").and_then(JsonValue::as_str), Some("pass"));
+    assert_eq!(
+        parsed.get("version").and_then(JsonValue::as_str),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(parsed.get("diagnostics").unwrap().as_array().unwrap().is_empty());
+}
+
+#[test]
+fn diagnostics_duplicate_rule_blocks_emit_per_file_with_related_files() {
+    let tmp = TempDir::new("diag_dups");
+    let para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{para}\n"));
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--format",
+        "ide",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let parsed = parse_json(&stdout).unwrap();
+    assert_eq!(parsed.get("status").and_then(JsonValue::as_str), Some("warn"));
+    assert!(parsed.get("reclaimable_tokens").and_then(JsonValue::as_f64).unwrap() > 0.0);
+    let diags = parsed.get("diagnostics").unwrap().as_array().unwrap();
+    let dup_diags: Vec<&JsonValue> = diags
+        .iter()
+        .filter(|d| d.get("code").and_then(JsonValue::as_str) == Some("duplicate-rule-blocks"))
+        .collect();
+    assert_eq!(dup_diags.len(), 2, "expected one diagnostic per duplicated file");
+    for d in dup_diags {
+        assert_eq!(d.get("severity").and_then(JsonValue::as_str), Some("warning"));
+        assert!(d.get("reclaimable_tokens").and_then(JsonValue::as_f64).unwrap() > 0.0);
+        let rel = d.get("related_files").unwrap().as_array().unwrap();
+        assert_eq!(rel.len(), 1);
+    }
+}
+
+#[test]
+fn diagnostics_strict_promotes_warnings_and_redacts_secrets() {
+    let tmp = TempDir::new("diag_strict_secret");
+    let secret = "sk-demo-never-leak-diag-987654";
+    let para = "Always validate every external API input strictly before passing it into any database query or shell command execution path.";
+    tmp.write("AGENTS.md", &format!("# Agents\n\n{para}\n"));
+    tmp.write("CLAUDE.md", &format!("# Claude\n\n{para}\n"));
+    tmp.write(
+        "mcp.json",
+        &format!(r#"{{"mcpServers": {{"srv": {{"command": "node", "env": {{"API_KEY": "{secret}"}}}}}}}}"#),
+    );
+    let (code, stdout, stderr) = run_cli(&[
+        tmp.path().to_str().unwrap(),
+        "--no-config",
+        "--strict",
+        "--format",
+        "diagnostics",
+    ]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(!stdout.contains(secret), "raw secret leaked in diagnostics");
+    let parsed = parse_json(&stdout).unwrap();
+    assert_eq!(parsed.get("status").and_then(JsonValue::as_str), Some("fail"));
+    let diags = parsed.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(diags.iter().any(|d| d.get("code").and_then(JsonValue::as_str) == Some("plaintext-secret")
+        && d.get("severity").and_then(JsonValue::as_str) == Some("error")));
+    assert!(diags.iter().any(|d| d.get("code").and_then(JsonValue::as_str) == Some("duplicate-rule-blocks")
+        && d.get("severity").and_then(JsonValue::as_str) == Some("error")));
+}
